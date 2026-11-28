@@ -2,6 +2,8 @@
 ## 4.0.0.2000004.6 - 4.0.0 alpha 20.4.6
 This release:
 - extends automatic updates also to OpenCore and root patches. Automatic updates for OpenCore/Root Patching can be easily disabled via Settings > Turn Off Automatic OpenCore/Root Patches updates
+  - OpenCore is also updated automatically on an external drive while macOS runs from the internal one, even on T2 Macs where OpenCore doesn't tell macOS which partition it booted from. You aren't asked to move OpenCore to the internal drive afterwards
+  - after the automatic OpenCore update, the EFI partition is unmounted again once macOS is done with it (for example when Spotlight is still indexing the new files), instead of staying mounted until it's ejected by hand or the Mac restarts
 
 ## 4.0.0.2000004.5 - 4.0.0 alpha 20.4.5
 This release:
