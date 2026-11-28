@@ -463,6 +463,17 @@ class tui_disk_installation:
         # Unmount sauber behandelt.
         logging.info("Cleaning up installation site")
         if not self.constants.recovery_status:
+            # Spotlight (mds/mds_stores) indexes the EFI partition like any other volume and
+            # keeps its index in .Spotlight-V100 open there, so "diskutil umount" keeps failing
+            # ("failed to unmount") until it's ejected by hand. Turn indexing off for this
+            # volume first; the setting is stored on the partition, so it also stays off
+            # on later mounts. Not critical if it fails, the unmount below is retried anyway.
+            logging.info("Turning off Spotlight indexing on the EFI partition")
+            mdutil_result = subprocess_wrapper.run_as_root(["/usr/bin/mdutil", "-i", "off", str(mount_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if mdutil_result.returncode != 0:
+                logging.warning("Turning off Spotlight indexing failed (not critical):")
+                subprocess_wrapper.log(mdutil_result)
+
             logging.info("Unmounting the EFI partition")
             # FIX 4: Auch unmount als Root ausführen, da wir es als Root gemountet haben
             # Right after the copy the volume is often still busy for a moment (e.g. Spotlight
