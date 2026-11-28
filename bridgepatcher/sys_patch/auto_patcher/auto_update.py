@@ -45,7 +45,9 @@ file, because it steers what a root process does at boot.
 
 import os
 import sys
+import time
 import logging
+import threading
 import plistlib
 import tempfile
 import subprocess
@@ -84,6 +86,10 @@ AUTO_OPENCORE_INSTALLED_KEY: str = "AutoOpenCoreUpdateInstalled"
 # Remembers for which build the user was already told why the automatic root patch
 # update could not run, so the same notice does not come up at every login
 AUTO_ROOT_PATCH_SKIP_NOTICE_KEY: str = "AutoRootPatchUpdateSkipNotice"
+
+# Seconds to wait before each further try to unmount the EFI partition after an
+# automatic OpenCore update (about 5 minutes in total), see _unmount_when_idle()
+UNMOUNT_RETRY_DELAYS: tuple = (10, 20, 30, 60, 60, 120)
 
 # Root-only state (see module docstring)
 STATE_DIRECTORY: str = "/var/db/com.bridgepatcher.bridgepatcher"
@@ -455,10 +461,10 @@ class AutomaticUpdates:
 
         partition = self.constants.booted_oc_disk
         if not partition:
+            # Not stored in constants.booted_oc_disk: start.py's boot drive check would
+            # then ask to move an OpenCore on an external drive to the internal one,
+            # which it can't do without OpenCore's boot-path either
             partition = self._find_booted_opencore_partition()
-            if partition:
-                # Also for the boot drive check the auto patcher runs afterwards (start.py)
-                self.constants.booted_oc_disk = partition
         if not partition:
             return self._opencore_not_updated("Could not find the partition OpenCore booted from")
 
@@ -489,7 +495,36 @@ class AutomaticUpdates:
 
         global_settings.GlobalEnviromentSettings().write_property(AUTO_OPENCORE_INSTALLED_KEY, self.constants.patcher_version)
         logging.info("- OpenCore updated, takes effect at the next restart")
+        # Not a daemon thread: the auto patcher process stays alive until it's done
+        threading.Thread(target=self._unmount_when_idle, args=(partition,)).start()
         return True
+
+
+    def _unmount_when_idle(self, partition: str) -> None:
+        """
+        Unmount the EFI partition OpenCore was installed to, once nothing uses it anymore
+
+        install_opencore() gives up after a few seconds, since the GUI waits for it. Right
+        after the copy, an external drive's EFI partition often stays busy for longer
+        (ex. Spotlight indexing the new files), and nothing tried again, so it stayed
+        mounted until ejected by hand. In the background there's time to wait. Never
+        forced: a forced unmount of a FAT volume that is still written to can corrupt it.
+        """
+        result = None
+        for delay in UNMOUNT_RETRY_DELAYS:
+            if not self._diskutil_info(partition).get("MountPoint"):
+                if result is not None:
+                    logging.info(f"- Unmounted {partition}")
+                return
+            logging.info(f"- {partition} is still mounted, trying to unmount it again in {delay} seconds")
+            time.sleep(delay)
+            result = subprocess_wrapper.run_as_root(["/usr/sbin/diskutil", "umount", partition], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if self._diskutil_info(partition).get("MountPoint"):
+            logging.warning(f"- Could not unmount {partition}, it stays mounted until it's ejected or the Mac restarts")
+            if result is not None:
+                subprocess_wrapper.log(result)
+        else:
+            logging.info(f"- Unmounted {partition}")
 
 
     # ------------------------------------------------------------------
