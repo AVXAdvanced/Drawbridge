@@ -26,6 +26,32 @@ next to the downloads and run `shasum -a 256 -c sums.txt`.
 
 <!-- releases (newest first) -->
 
+<!-- release: 4.0.0.2000004.6.0.0.8 -->
+## 4.0.0.2000004.6.0.0.8 (pre-release)
+
+[Release page](https://github.com/bridgepatcher/BridgePatcher/releases/tag/4.0.0.2000004.6.0.0.8) · published 2026-11-29
+
+Recorded 2026-11-29 00:58 EET (UTC+2):
+
+```
+6667dc14cc03913c8e6c404422672297b87a1124455d48279ac077daf6e04ed8  AutoPkg-Assets.pkg
+9b8fad7c04523717224449ca66e8273d4a0ac5e26a13f71fc3e548259148db21  BridgePatcher-Uninstaller.pkg
+92cdd07677d4baeacf3a4c0407b191c6e164960de4a34395ce75037fac327f49  BridgePatcher.pkg
+```
+
+<!-- release: 4.0.0.2000004.5.1 -->
+## 4.0.0.2000004.5.1
+
+[Release page](https://github.com/bridgepatcher/BridgePatcher/releases/tag/4.0.0.2000004.5.1) · published 2026-11-29
+
+Recorded 2026-11-29 00:44 EET (UTC+2):
+
+```
+7b271bfb12119f063596373f5ba13ce88116e86659f12e0337a17657bc78e57e  AutoPkg-Assets.pkg
+293c7d9c057bd7b52aba1f7cd9ca0baf45cd343229e9af35587b96d017e6082c  BridgePatcher-Uninstaller.pkg
+297de19329a6da2e712cfd4add3e119ddd854742b6612dfe710d833160115e86  BridgePatcher.pkg
+```
+
 <!-- release: 4.0.0.2000004.6.0.0.7 -->
 ## 4.0.0.2000004.6.0.0.7 (pre-release)
 
