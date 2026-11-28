@@ -31,8 +31,8 @@ UNIVERSAL_BINARIES_ASSET = "Universal-Binaries.dmg"
 
 # Optional pinned overrides, see module docstring.
 UNIVERSAL_BINARIES_SHA256 = {
-    # dortania/PatcherSupportPkg 2.0.8 (927370752 bytes), bundled with the app
-    "2.0.8": "b3961c130874bc555260afca05152dfb7b2d4ae9086fa6dc3a34842d0c6921da",
+    # dortania/PatcherSupportPkg 2.0.9 (812548608 bytes), bundled with the app
+    "2.0.9": "daf61d26539b074c8e0478b564b964eca76d580f685ec0bb5e14ed6ed1b28897",
 }
 
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
