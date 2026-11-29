@@ -48,6 +48,9 @@ Flow (bridgepatcher/BridgePatcher#570, with the review's points addressed):
 
 The state file lives in a root-only directory, never in the user-writable settings
 file, because it steers what a root process does at boot.
+
+Steps 1-2 and 6 hold the system change lock (support/system_lock.py), like all root
+patching and OpenCore installs: nothing else patches the system volume meanwhile.
 """
 
 import os
@@ -73,6 +76,7 @@ from ...support  import (
     global_settings,
     subprocess_wrapper,
     network_handler,
+    system_lock,
 )
 from ..patchsets import (
     HardwarePatchsetDetection,
@@ -100,7 +104,7 @@ AUTO_ROOT_PATCH_SKIP_NOTICE_KEY: str = "AutoRootPatchUpdateSkipNotice"
 UNMOUNT_RETRY_DELAYS: tuple = (10, 20, 30, 60, 60, 120)
 
 # Root-only state (see module docstring)
-STATE_DIRECTORY: str = "/var/db/com.bridgepatcher.bridgepatcher"
+STATE_DIRECTORY: str = system_lock.STATE_DIRECTORY
 STATE_FILE:      str = f"{STATE_DIRECTORY}/auto-root-patch-update.plist"
 
 DAEMON_LABEL: str = "com.bridgepatcher.bridgepatcher.auto-root-patch-update"
@@ -875,6 +879,19 @@ class AutomaticUpdates:
             logging.info("- No internet connection, not updating root patches automatically until the next login")
             return RootPatchUpdate.DEFERRED
 
+        # Held from the checks to the revert: root patching started meanwhile (ex. from
+        # the GUI this update was started from) would otherwise run alongside it
+        with system_lock.hold("Automatic root patch update") as locked:
+            if not locked:
+                logging.info("- Another process is changing the system, not updating root patches automatically until the next login")
+                return RootPatchUpdate.DEFERRED
+            return self._prepare_root_patch_update_locked()
+
+
+    def _prepare_root_patch_update_locked(self) -> str:
+        """
+        prepare_root_patch_update() from the checks on, with the system change lock held
+        """
         detection, reason = self.preflight()
         if detection is None:
             logging.info(f"- Not updating root patches automatically: {reason}")
@@ -966,17 +983,6 @@ class AutomaticUpdates:
     # Root patches: boot daemon
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _path_is_root_only(path: Path) -> bool:
-        try:
-            info = path.lstat()
-        except OSError:
-            return False
-        if path.is_symlink():
-            return False
-        return info.st_uid == 0 and (info.st_mode & 0o022) == 0
-
-
     @classmethod
     def load_state(cls) -> Optional[dict]:
         """
@@ -986,7 +992,7 @@ class AutomaticUpdates:
         path = Path(STATE_FILE)
         if not path.exists():
             return None
-        if not cls._path_is_root_only(Path(STATE_DIRECTORY)) or not cls._path_is_root_only(path):
+        if not system_lock.path_is_root_only(Path(STATE_DIRECTORY)) or not system_lock.path_is_root_only(path):
             logging.error(f"- Ignoring {STATE_FILE}: not owned by root or writable by others")
             return None
         try:
@@ -1127,7 +1133,13 @@ class AutomaticUpdates:
             return
 
         try:
-            self._patch_from_boot_daemon(state)
+            # Before login, but with auto-login the GUI root patcher can already be
+            # started while this patches
+            with system_lock.hold("Automatic root patch update (boot daemon)") as locked:
+                if not locked:
+                    self._finish(state, Stage.FAILED, "Another BridgePatcher process was changing the system while the Mac started up.")
+                    return
+                self._patch_from_boot_daemon(state)
         except BaseException as e:
             logging.exception("Stack Trace:")
             self._finish(state, Stage.FAILED, f"Unexpected error: {e}")

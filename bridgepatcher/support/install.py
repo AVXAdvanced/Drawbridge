@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import utilities, subprocess_wrapper
+from . import utilities, subprocess_wrapper, system_lock
 from .. import constants
 from ..datasets import model_array
 
@@ -300,6 +300,22 @@ class tui_disk_installation:
             return False
 
     def install_opencore(self, full_disk_identifier: str):
+        """
+        Install the built OpenCore to an EFI partition, see '_install_opencore()'
+
+        Only one process changes the system at a time (system_lock.py): the GUI and
+        the automatic OpenCore update must not write to an EFI partition together.
+
+        Returns:
+            bool: True on success
+        """
+        with system_lock.hold("Installing OpenCore") as locked:
+            if not locked:
+                return False
+            return self._install_opencore(full_disk_identifier)
+
+
+    def _install_opencore(self, full_disk_identifier: str):
         # TODO: Apple Script schlägt in Yosemite und älter fehl
         logging.info(f"Mounte Partition: {full_disk_identifier}")
         logging.info(f"Mounting partition: {full_disk_identifier}")
