@@ -85,6 +85,10 @@ class arguments:
             self._auto_root_patch_update_handler()
             return
 
+        if self.args.auto_root_patch_restart:
+            self._auto_root_patch_restart_handler()
+            return
+
         if self.args.check_updates:
             self._check_updates_handler()
             return
@@ -139,6 +143,15 @@ class arguments:
 
         logging.info("Set automatic root patch update")
         AutomaticUpdates(self.constants).run_boot_daemon()
+
+
+    def _auto_root_patch_restart_handler(self) -> None:
+        """
+        Restart for a postponed automatic root patch update (one-shot LaunchDaemon, at its deadline)
+        """
+
+        logging.info("Set automatic root patch update restart")
+        AutomaticUpdates(self.constants).run_deadline_restart()
 
 
     def _other_instance_running(self) -> bool:

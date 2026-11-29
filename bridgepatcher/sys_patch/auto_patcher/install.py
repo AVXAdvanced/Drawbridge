@@ -417,14 +417,19 @@ class InstallAutomaticPatchingServices:
         self._install_service(destination, content)
 
 
-    def install_auto_root_patch_update_daemon(self, destination: str, label: str, log_path: str) -> str:
+    def install_auto_root_patch_update_daemon(self, destination: str, label: str, log_path: str,
+                                              argument: str = "--auto_root_patch_update",
+                                              start_calendar_interval: dict = None) -> str:
         """
-        Install the one-shot LaunchDaemon that finishes an automatic root patch update
-        at the next boot (see auto_update.py)
+        Install a one-shot LaunchDaemon of the automatic root patch update (see auto_update.py)
+
+        - Without 'start_calendar_interval': runs at the next boot and finishes the update
+        - With 'start_calendar_interval': runs once at that date (the restart deadline),
+          and only if it's loaded with 'load_launch_daemon()'
 
         The plist is generated here instead of being shipped in payloads/Launch Services:
-        it only ever exists for a single boot and removes itself before it does
-        anything else, so there is no template worth keeping in the app bundle.
+        it only ever exists until the update is done and is removed again, so there is
+        no template worth keeping in the app bundle.
 
         Returns:
             str: Patcher binary the daemon runs
@@ -435,19 +440,39 @@ class InstallAutomaticPatchingServices:
         if not Path(binary).exists():
             raise FileNotFoundError(f"Installed patcher binary not found: {binary}")
 
-        content = plistlib.dumps({
+        service = {
             "Label": label,
             "AssociatedBundleIdentifiers": [self.constants.bundle_identifier],
-            "ProgramArguments": [binary, "--auto_root_patch_update"],
-            "RunAtLoad": True,
+            "ProgramArguments": [binary, argument],
+            "RunAtLoad": start_calendar_interval is None,
             # Never restarted by launchd: a crash must not turn into a loop
             "LaunchOnlyOnce": True,
             "KeepAlive": False,
             "StandardOutPath": log_path,
             "StandardErrorPath": log_path,
-        })
-        self._install_service(destination, content)
+        }
+        if start_calendar_interval is not None:
+            service["StartCalendarInterval"] = start_calendar_interval
+        self._install_service(destination, plistlib.dumps(service))
         return binary
+
+
+    def load_launch_daemon(self, path: str) -> None:
+        """
+        Load a LaunchDaemon installed with 'install_auto_root_patch_update_daemon()'
+        right away, instead of at the next boot
+
+        Raises on failure.
+        """
+        logging.info(f"- Loading {Path(path).name}")
+        subprocess_wrapper.run_as_root_and_verify(["/bin/launchctl", "bootstrap", "system", path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+
+    def unload_launch_daemon(self, label: str) -> None:
+        """
+        Unload a LaunchDaemon loaded with 'load_launch_daemon()'. Not loaded is fine.
+        """
+        subprocess_wrapper.run_as_root(["/bin/launchctl", "bootout", f"system/{label}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
     def remove_root_owned_file(self, path: str) -> bool:
