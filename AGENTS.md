@@ -82,13 +82,28 @@ a security hole is not done.
   maintainer.
 - If you're unsure whether something is safe, say so in the PR.
 
-## 6. Check before handing over
+## 6. Test in your own sandbox before pushing
+
+An AI assistant tests its change in its own sandbox (its own working copy, container
+or VM) before it commits, pushes or opens a pull request. CI and the maintainer's Mac
+are the second check, not the first.
 
 - Run `python3 .github/scripts/check_python.py --root .` and `ruff check .` on what you changed.
 - Run `python3 .github/scripts/check_security.py --root . --json "$(mktemp)"`
   (needs `bandit`) and fix every new finding.
-- Say what you tested and what still needs a test on a real T2/T1 Mac. "Untested" is
-  an acceptable answer; pretending isn't.
+- Run the branding check from section 1.
+- **Run the code you changed, not just the linters.** At least import the changed
+  modules, and call the changed functions with realistic input where that's possible
+  without a Mac (parsing, plist and dataset logic, version checks, path handling).
+  Throwaway test scripts stay in the sandbox and aren't committed unless asked.
+- **Never test against a real system from the sandbox.** No root patching, writing to
+  a system volume, EFI or NVRAM, or installing anything outside the sandbox. If a
+  change can only be tested on a Mac, say so and leave that test to a human.
+- **Don't push while a check fails** or while you haven't run it. Don't push to "see
+  what CI says" either: if a check can't run in your sandbox (missing tool, no
+  network), say which one and why instead of handing it to CI.
+- In the PR, say what you ran in the sandbox, what passed, and what still needs a test
+  on a real T2/T1 Mac. "Untested" is an acceptable answer; pretending isn't.
 
 ## 7. No help for lookalike repositories
 
