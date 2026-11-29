@@ -225,17 +225,39 @@ jobs:
             // hide in a push's combined diff and the report names the commit that made it.
             // Exclusions (relocated notices) come from the trusted ref of the push, as before.
             const MAX_COMMIT_FILES = 3000; // the API lists at most 3000 files per commit
+            const MAX_COMPARE_FILES = 300;  // the compare API lists at most 300 files
             async function commitFindings(sha, relocated) {
-              const files = [];
+              let files = [];
               let data;
               for (let page = 1; page <= MAX_COMMIT_FILES / 100; page++) {
                 ({ data } = await github.rest.repos.getCommit({ owner, repo, ref: sha, per_page: 100, page }));
                 files.push(...(data.files || []));
                 if ((data.files || []).length < 100) break;
               }
+              let parent = data.parents && data.parents[0] && data.parents[0].sha;
+              // Merge commits: the commit API diffs against the first parent only. Merging main
+              // into a long-lived branch then lists all of main's changes (often 3000+ files)
+              // although the merge itself changed nothing. A notice the merge dropped is missing
+              // compared to every parent, so checking the parent with the smallest complete diff
+              // is enough; the commits brought in from the other side are checked on their own.
+              // (`parent...sha` equals the plain diff because the parent is an ancestor of sha.)
+              const parents = (data.parents || []).map(p => p.sha);
+              if (parents.length > 1 && files.length >= MAX_COMPARE_FILES) {
+                for (const p of parents.slice(1)) {
+                  try {
+                    const { data: c } = await github.rest.repos.compareCommitsWithBasehead({
+                      owner, repo, basehead: `${p}...${sha}`, per_page: 1,
+                    });
+                    const cfiles = c.files || [];
+                    if (cfiles.length < MAX_COMPARE_FILES && cfiles.length < files.length) {
+                      files = cfiles;
+                      parent = p;
+                    }
+                  } catch (e) { core.warning(`Could not compare ${p.slice(0, 7)}...${sha.slice(0, 7)}: ${e.message}`); }
+                }
+              }
               const short = sha.slice(0, 7);
               const findings = await scan(files, relocated);
-              const parent = data.parents && data.parents[0] && data.parents[0].sha;
               if (parent && files.some(f => f.filename === 'README.md')) {
                 findings.push(...await readmeFindings(parent, owner, repo, sha));
               }
