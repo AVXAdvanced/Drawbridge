@@ -10,6 +10,7 @@ This release:
   - "Root Patches Updated" only shows up once the Mac really started with the new root patches. If the restart after patching was cancelled, you're asked to restart again at the next login, instead of being offered to root patch a second time
   - OpenCore is also updated automatically on an external drive while macOS runs from the internal one, even on T2 Macs where OpenCore doesn't tell macOS which partition it booted from. You aren't asked to move OpenCore to the internal drive afterwards
   - after installing OpenCore, the EFI partition is unmounted again instead of staying mounted until it's ejected by hand or the Mac restarts: Spotlight indexing is turned off on the EFI partition, since Spotlight kept its index open there and blocked the unmount, and after an automatic OpenCore update the unmount is retried in the background for a few minutes
+  - Disabling automatic updates no longer requires Experimental Features to be enabled
 
 ## 4.0.0.2000004.5.2 - 4.0.0 alpha 20.4.5.2
 This release:
