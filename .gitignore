@@ -277,3 +277,9 @@ payloads/Kexts/CryptexFixup.kext.dSYM/Contents/Info.plist
 /preinstall_autopkg.txt
 /preinstall_pkg.txt
 /uninstall.txt
+
+# The build venv is committed as it is: none of the rules above (build/, *.mo, ...)
+# may drop files pip installed in it, only bytecode caches
+!/.bridgepatcher-venv/**
+/.bridgepatcher-venv/**/__pycache__/
+/.bridgepatcher-venv/**/*.py[cod]
