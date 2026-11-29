@@ -1,4 +1,16 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000004.6 - 4.0.0 alpha 20.4.6
+This release:
+- extends automatic updates also to OpenCore and root patches. They can be turned off in Settings > App with "Turn Off Auto OpenCore Updates" and "Turn Off Auto Root Patch Updates"
+  - when online, root patches are updated without asking first: BridgePatcher prepares the update on its own and only asks when to restart. With "Later", it finishes at the next restart. If the Mac hasn't restarted after 14 days, it restarts on its own after a 10 minute warning
+  - offline, root patches aren't updated automatically: it's tried again at the next login, so the Mac never ends up with only part of its root patches
+  - OpenCore is only updated automatically when it can't boot with the previous build's root patches: on Macs without root patches, when they're already up to date, or once their automatic update was prepared. If the old root patches stay installed (automatic root patch updates turned off, offline, or the update couldn't be prepared), you're asked before OpenCore is updated, since a new OpenCore can fail to boot with old root patches
+  - only one BridgePatcher process changes the system at a time: root patching and reverting from the app or the command line, the automatic root patch update (also while it patches at startup) and OpenCore installs wait for each other instead of patching the system volume or the EFI partition at the same time, which could leave a Mac that panics at boot. The one that has to wait says so in its log
+  - at startup, the automatic root patch update only patches if it can install every root patch it found when it was prepared. Without internet at startup, root patching could otherwise install only the Wi-Fi patches and report the update as done
+  - "Root Patches Updated" only shows up once the Mac really started with the new root patches. If the restart after patching was cancelled, you're asked to restart again at the next login, instead of being offered to root patch a second time
+  - OpenCore is also updated automatically on an external drive while macOS runs from the internal one, even on T2 Macs where OpenCore doesn't tell macOS which partition it booted from. You aren't asked to move OpenCore to the internal drive afterwards
+  - after installing OpenCore, the EFI partition is unmounted again instead of staying mounted until it's ejected by hand or the Mac restarts: Spotlight indexing is turned off on the EFI partition, since Spotlight kept its index open there and blocked the unmount, and after an automatic OpenCore update the unmount is retried in the background for a few minutes
+
 ## 4.0.0.2000004.5.2 - 4.0.0 alpha 20.4.5.2
 This release:
 - updates the Python packages bundled with BridgePatcher.app (#888). Only builds that still run on macOS 10.13 High Sierra (universal2) are used:

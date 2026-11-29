@@ -3,7 +3,6 @@ gui_entry.py: Entry point for the wxPython GUI
 """
 
 import wx
-import wx.adv
 import sys
 import time
 import logging
@@ -130,11 +129,7 @@ class PatcherApp(wx.App):
         if gui_support.is_app_exiting():
             return
         # Non-modal on purpose: this may show up in the middle of patching
-        notification = wx.adv.NotificationMessage(
-            f"{self.constants.patcher_name} update available",
-            f"Version {remote_version} is available. Return to the main menu to install it.",
-        )
-        notification.Show()
+        updates.notify_new_version(self.constants, remote_version, "Return to the main menu to install it.")
 
 
     def OnExit(self) -> int:

@@ -66,7 +66,8 @@ from ..datasets import (
 from ..support import (
     utilities,
     subprocess_wrapper,
-    metallib_handler
+    metallib_handler,
+    system_lock,
 )
 from .patchsets import (
     HardwarePatchsetDetection,
@@ -1124,6 +1125,20 @@ class PatchSysVolume:
 
     def start_patch(self):
         """
+        Entry point for the patching process, see '_start_patch()'
+
+        Only one process changes the system at a time (support/system_lock.py): the
+        GUI, the command line, the automatic root patch update and its boot daemon
+        all come through here.
+        """
+        with system_lock.hold("Root patching") as locked:
+            if not locked:
+                return
+            self._start_patch()
+
+
+    def _start_patch(self):
+        """
         Entry point for the patching process.
 
         Main orchestrator that:
@@ -1189,6 +1204,18 @@ class PatchSysVolume:
 
 
     def start_unpatch(self) -> None:
+        """
+        Entry point for unpatching the root volume, see '_start_unpatch()'
+
+        Takes the same lock as 'start_patch()'
+        """
+        with system_lock.hold("Reverting root patches") as locked:
+            if not locked:
+                return
+            self._start_unpatch()
+
+
+    def _start_unpatch(self) -> None:
         """
         Entry point for unpatching the root volume.
 

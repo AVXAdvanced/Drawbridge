@@ -22,6 +22,7 @@ from . import global_settings
 from . import update_channel_availability
 from . import project_status
 from . import endpoint_health
+from . import notifications
 
 
 from .. import constants
@@ -462,6 +463,31 @@ def is_newer_build(update_dict: dict, local_version: str) -> bool:
     except version.InvalidVersion:
         logging.error(f"Unparsable version (Local: {local_version}, Remote: {update_dict['Version']})")
         return False
+
+
+def notify_new_version(global_constants: constants.Constants, remote_version: str, hint: str = "") -> None:
+    """
+    Tell the user right away that a new version was found, in Notification Center
+
+    Parameters:
+        hint: Added to the message, e.g. what to do to install it
+
+    Only once per version and process: the repeated check of a running app finds the
+    same update on every tick until it was installed or offered (gui_main_menu.py
+    drops the result while the main menu is busy and checks again later).
+    """
+    if remote_version in _notified_versions:
+        return
+    _notified_versions.add(remote_version)
+    notifications.post(
+        global_constants,
+        f"{global_constants.patcher_name} Update Available",
+        f"{global_constants.patcher_name} {remote_version} is available.{' ' + hint if hint else ''}",
+    )
+
+
+# Versions notify_new_version() already notified about in this process
+_notified_versions: set = set()
 
 
 def clear_snooze() -> None:

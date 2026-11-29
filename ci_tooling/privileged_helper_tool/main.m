@@ -267,6 +267,7 @@ static NSSet<NSString *> *allowedCommands(void) {
             @"/usr/bin/hdiutil",
             @"/usr/bin/killall",
             @"/usr/bin/kmutil",
+            @"/usr/bin/mdutil",
             @"/usr/bin/rsync",
             @"/usr/bin/tar",
             @"/usr/bin/touch",
