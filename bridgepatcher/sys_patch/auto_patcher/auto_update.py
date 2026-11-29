@@ -753,7 +753,7 @@ class AutomaticUpdates:
             return os.getuid()
 
 
-    def _new_state(self) -> dict:
+    def _new_state(self, detection: HardwarePatchsetDetection) -> dict:
         manifest = detect.read_root_volume_manifest()
         return {
             "Format":              STATE_FORMAT,
@@ -764,19 +764,22 @@ class AutomaticUpdates:
             "OS Build":            self.constants.detected_os_build,
             "Created":             datetime.now().isoformat(timespec="seconds"),
             "Attempts":            0,
+            # Detected online, with everything: the boot daemon refuses to patch less
+            # (offline, detection may keep only the networking patches)
+            "Patchsets":           sorted(detection.patches),
             "Settings Owner UID":  self._settings_owner_uid(),
             "Reason":              "",
         }
 
 
-    def _stage(self) -> str:
+    def _stage(self, detection: HardwarePatchsetDetection) -> str:
         """
         Write the state file, install the boot daemon and schedule the restart deadline
 
         Returns:
             str: "" on success, otherwise why not (and nothing is left behind)
         """
-        state = self._new_state()
+        state = self._new_state(detection)
         deadline = self._deadline(state)
         try:
             self._services.install_root_owned_file(STATE_FILE, plistlib.dumps(state))
@@ -909,7 +912,7 @@ class AutomaticUpdates:
             self._skip_notice(f"Downloading what the update needs failed: {error}")
             return RootPatchUpdate.STOPPED
 
-        error = self._stage()
+        error = self._stage(detection)
         if error:
             self._notify("Root Patches Not Updated", f"{error}\n\nNothing was changed.")
             return RootPatchUpdate.STOPPED
@@ -1170,6 +1173,20 @@ class AutomaticUpdates:
         self._wait_for_payloads()
 
         detection = HardwarePatchsetDetection(self.constants)
+
+        # Offline, detection can drop everything but the networking patches and clear
+        # "Kernel Debug Kit / MetallibSupportPkg missing" with them (detect.py
+        # _handle_missing_network_connection()), so the checks below would pass for a
+        # partial patch. Compare with what was detected online when the update was staged.
+        expected = state.get("Patchsets")
+        if not isinstance(expected, list):
+            self._finish(state, Stage.FAILED, "The update's state is invalid.")
+            return
+        left_out = sorted(set(expected) - set(detection.patches))
+        if left_out:
+            self._finish(state, Stage.FAILED, f"Only part of the root patches could be installed while the Mac starts up, without: {', '.join(left_out)}.")
+            return
+
         if not detection.patches:
             self._finish(state, Stage.COMPLETED, "")
             return
