@@ -37,8 +37,9 @@ Flow (bridgepatcher/BridgePatcher#570, with the review's points addressed):
        whatever happens next. The attempt counter in the state file is a second
        guard against loops.
     6. Re-check everything (same app build, same macOS build, system volume really
-       reverted, nothing missing offline), patch, and only restart if patching
-       succeeded.
+       reverted, nothing missing offline, every patchset detected when it was staged
+       still detected), patch, and only restart if patching succeeded. Success is
+       only reported at the login after the Mac booted the new root patches.
        On any failure it does NOT restart: the Mac stays on Apple's sealed snapshot,
        which always boots (only without the root patches). The next login tells the
        user what went wrong and offers the root patcher.
@@ -54,6 +55,7 @@ patching and OpenCore installs: nothing else patches the system volume meanwhile
 """
 
 import os
+import re
 import sys
 import time
 import logging
@@ -1210,6 +1212,9 @@ class AutomaticUpdates:
             self._finish(state, Stage.FAILED, f"Root patching failed, see {DAEMON_LOG}.")
             return
 
+        # A new snapshot waits for the restart: handle_previous_run() only reports
+        # success once it's booted
+        state["Patched"] = True
         self._finish(state, Stage.COMPLETED, "")
         self._restart_now()
 
@@ -1280,6 +1285,28 @@ class AutomaticUpdates:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _restarted_since(timestamp) -> bool:
+        """
+        Whether the Mac booted after 'timestamp' (local time, isoformat)
+
+        Unknown counts as restarted: waiting for a restart that already happened would
+        ask for it at every login.
+        """
+        try:
+            finished = datetime.fromisoformat(str(timestamp))
+            output = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False).stdout.decode("utf-8", errors="replace")
+        except (ValueError, OSError, subprocess.SubprocessError) as e:
+            logging.info(f"- Could not tell when the Mac last booted: {e}")
+            return True
+        match = re.search(r"sec = (\d+)", output)
+        if match is None:
+            logging.info(f"- Could not tell when the Mac last booted: {output.strip()}")
+            return True
+        # 'finished' is local time, like every timestamp in the state
+        return int(match.group(1)) > finished.timestamp()
+
+
+    @staticmethod
     def _boot_daemon_running() -> bool:
         try:
             output = subprocess.run(["/bin/ps", "-axo", "command="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10).stdout
@@ -1318,6 +1345,25 @@ class AutomaticUpdates:
             # Neither running nor scheduled: it died
             stage = Stage.FAILED
             state["Reason"] = state.get("Reason") or "The update stopped before it finished."
+
+        if stage == Stage.COMPLETED and state.get("Patched") is True:
+            # The boot daemon's restart can be cancelled (a user logged in meanwhile):
+            # until the new snapshot is booted, the Mac runs on Apple's, and the auto
+            # patcher must not offer root patching on top of the update
+            booted_version = _strip_v(utilities.manifest_patcher_version(detect.read_root_volume_manifest()))
+            if booted_version != state.get("Target Version"):
+                if not self._restarted_since(state.get("Finished")):
+                    logging.info("- Root patches were updated, the restart into them is still pending")
+                    if self._ask(
+                        f"BridgePatcher has updated your root patches to {state.get('Target Version')}. "
+                        "They're used once your Mac restarts.\n\nSave your work before restarting.",
+                        "Later",
+                        "Restart Now",
+                    ):
+                        self._restart_with_prompt()
+                    return True
+                stage = Stage.FAILED
+                state["Reason"] = "Your Mac restarted, but not into the updated root patches."
 
         self.clear()
 
