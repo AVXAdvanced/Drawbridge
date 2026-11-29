@@ -65,6 +65,7 @@ from ...support  import (
     utilities,
     global_settings,
     subprocess_wrapper,
+    network_handler,
 )
 from ..patchsets import (
     HardwarePatchsetDetection,
@@ -576,12 +577,9 @@ class AutomaticUpdates:
             return None, "Automatic root patch updates need macOS Big Sur or newer."
         if self.constants.computer.real_model and self.constants.computer.real_model.startswith("VMware"):
             return None, "Automatic root patch updates are not available in virtual machines."
-        if not self.constants.patcher_support_pkg_bundled:
-            return None, (
-                f"The selected PatcherSupportPkg ({self.constants.patcher_support_pkg_label}) is downloaded online, "
-                "which is not possible while the Mac starts up. Select the bundled one in Settings > App, "
-                "or update the root patches by hand."
-            )
+        # No PatcherSupportPkg check: Universal-Binaries.dmg always comes from the app's
+        # own payloads (sys_patch/utilities/dmg_mount.py), so the boot daemon never
+        # needs the internet for it
         if not self._installed_binary_is_running():
             return None, "The installed copy of BridgePatcher is not the one running."
         if utilities.fetch_staged_update(variant="Update")[0] is not None:
@@ -793,6 +791,16 @@ class AutomaticUpdates:
             return False
         if not auto_root_patch_updates_enabled():
             logging.info("- Automatic root patch updates are turned off")
+            return False
+
+        # Offline, root patch detection hides what's missing: it keeps only the
+        # networking patches and clears "Kernel Debug Kit / MetallibSupportPkg missing"
+        # (detect.py _handle_missing_network_connection()). preflight() would then
+        # pass, nothing would be downloaded, and the offline boot daemon would install
+        # the networking patches alone and report success. Try again at the next login
+        # instead - often the network just wasn't up yet, so no notice for this.
+        if network_handler.NetworkUtilities().verify_network_connection() is False:
+            logging.info("- No internet connection, not updating root patches automatically until the next login")
             return False
 
         detection, reason = self.preflight()
