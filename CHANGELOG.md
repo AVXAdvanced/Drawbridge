@@ -1,4 +1,17 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000004.5.2 - 4.0.0 alpha 20.4.5.2
+This release:
+- updates the Python packages bundled with BridgePatcher.app (#888). Only builds that still run on macOS 10.13 High Sierra (universal2) are used:
+  - pyobjc 13.1 (from 13.0), including pyobjc-core and every pyobjc-framework package. This adds the new ARKit, CompositorServices and GameSave framework packages
+  - certifi 2026.11.20 (from 2026.10.23)
+  - charset-normalizer 3.5.3 (from 3.5.2)
+  - Markdown 3.11.4 (from 3.11.2)
+  - markdown-it-py 4.3.0 (from 4.2.0)
+  - packaging 26.4 (from 26.3)
+  - pyinstaller-hooks-contrib 2026.10 (from 2026.9)
+  - six 1.17.0 (new)
+- wxPython stays on 4.2.4: the newer 4.3.2 has no build that runs on macOS 10.13 High Sierra
+
 ## 4.0.0.2000004.5 - 4.0.0 alpha 20.4.5
 This release:
 - fixes a 0 day vulnerability that got exploited in the wild where an attacker who was spoofing the version inside Releases in their fork could open a malicious PR
