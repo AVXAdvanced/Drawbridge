@@ -349,9 +349,6 @@ class SettingsFrame(wx.Frame):
                     ],
                     "override_function": self._update_global_settings,
                 },
-                # Opt-outs for auto_update.py. Deliberately on the App tab and not under
-                # Advanced: turning an automatic system change off must never need
-                # Experimental Features.
                 "Turn Off Auto Root Patch Updates": {
                     "type": "checkbox",
                     "value": not auto_update.auto_root_patch_updates_enabled(),
@@ -377,6 +374,18 @@ class SettingsFrame(wx.Frame):
                         "an update. You are asked first instead.",
                     ],
                     "override_function": self._toggle_automatic_update_setting,
+                },
+                "Turn Off Auto Updates": {
+                    "type": "checkbox",
+                    "value": not self.constants.auto_update,
+                    "variable": "AllowAutoUpdates",
+                    "description": [
+                        "When enabled, the app will still automatically",
+                        "check for updates.",
+                        "but will not apply them automatically."
+                    ],
+                    "override_function": self.toggle_auto_updates,
+                    "warning": "Disabling automatic updates will make your system more vulnerable to security issues that attackers may exploit for malware delivery to steal your personal information or harm your computer. You will need to manually check for updates via the application or GitHub. Procceed at your own risk.",
                 },
                 "wrap_around 1": {
                     "type": "wrap_around",
@@ -502,21 +511,6 @@ class SettingsFrame(wx.Frame):
                         "Wipes the KDK cache and Rebuilds it.",
                         "This is useful if you have a broken KDK.",
                     ],
-                },
-                "Application security": {
-                    "type": "title",
-                },
-                 "Turn Off Auto Updates": {
-                    "type": "checkbox",
-                    "value": not self.constants.auto_update,
-                    "variable": "AllowAutoUpdates",
-                    "description": [
-                        "When enabled, the app will still automatically",
-                        "check for updates.",
-                        "but will not apply them automatically."
-                    ],
-                    "override_function": self.toggle_auto_updates,
-                    "warning": "Disabling automatic updates will make your system more vulnerable to security issues that attackers may exploit for malware delivery to steal your personal information or harm your computer. You will need to manually check for updates via the application or GitHub. Procceed at your own risk.",
                 },
             },
         }
