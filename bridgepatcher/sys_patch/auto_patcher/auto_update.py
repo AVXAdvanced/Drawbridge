@@ -19,11 +19,12 @@ Flow (bridgepatcher/BridgePatcher#570, with the review's points addressed):
        download and install everything patching needs (Kernel Debug Kit,
        MetallibSupportPkg). The PatcherSupportPkg must be the one bundled with the
        app. Nothing is left that needs the internet: the boot daemon below runs
-       before login, without Wi-Fi.
-    3. Ask the user once, saying that the Mac restarts twice. "Later" changes
-       nothing and asks again at the next login.
-    4. Write the state file, install a one-shot LaunchDaemon, revert the root
-       patches (in this session, no restart needed for that) and restart.
+       before login, without Wi-Fi. Offline, nothing is done until the next login.
+    3. Without asking: write the state file, install a one-shot LaunchDaemon and
+       revert the root patches (in this session, takes effect at the next restart).
+    4. Ask for a restart: "Restart Now" restarts through loginwindow, "Later" leaves
+       the update prepared. It then finishes at whatever restart comes next, and
+       every login until then asks again.
 
   Boot daemon (root, before login, offline):
     5. Remove its own LaunchDaemon plist *first*, so it never runs a second time,
@@ -53,7 +54,7 @@ import tempfile
 import subprocess
 
 from pathlib  import Path
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing   import Callable, Optional
 
 from packaging import version
@@ -114,9 +115,10 @@ class Stage:
 # one died (crash, power loss, kernel panic) - try again is exactly the loop to avoid.
 MAX_ATTEMPTS: int = 1
 
-# A state this old was left behind (ex. the restart never happened and the user
-# reverted and patched by hand). Never act on it.
-STATE_MAX_AGE: timedelta = timedelta(days=14)
+# No maximum age for the state: with "Later" the restart can be weeks away, and the
+# boot daemon always runs at the first boot after the update was prepared. Root
+# patches installed by hand in between leave the seal broken, which the boot daemon
+# checks for anyway (see '_patch_from_boot_daemon()').
 
 # Free space on the Data volume needed before reverting. Merging a Kernel Debug Kit
 # into the system volume and rebuilding the Kernel Collections need a few GB, and a
@@ -809,24 +811,15 @@ class AutomaticUpdates:
             self._skip_notice(reason)
             return True
 
-        previous = _strip_v(utilities.manifest_patcher_version(detect.read_root_volume_manifest()) or "")
-        if not self._ask(
-            f"BridgePatcher was updated to {self.constants.patcher_version}, but your root patches are still the ones of "
-            f"{previous or 'an older build'}.\n\n"
-            "BridgePatcher can update them now. Your Mac will restart twice:\n"
-            "1. to remove the old root patches\n"
-            "2. after installing the new ones, before the login window shows up\n\n"
-            "Save your work first. Do not turn off your Mac while it updates.",
-            "Later",
-            "Update and Restart",
-        ):
-            logging.info("- User postponed the automatic root patch update")
-            return True
-
+        # Prepared without asking: nothing below needs a restart right away, the
+        # user is only asked when to restart (see _offer_restart())
+        logging.info("- Preparing the automatic root patch update")
         error = self.prepare_offline_resources(detection)
         if error:
             logging.error(f"- Preparing the automatic root patch update failed: {error}")
-            self._notify("Root Patches Not Updated", f"BridgePatcher could not download what the update needs:\n\n{error}\n\nNothing was changed.")
+            # Once per build, like the other reasons: a failed download is tried
+            # again at the next login and must not bring up a dialog every time
+            self._skip_notice(f"Downloading what the update needs failed: {error}")
             return True
 
         error = self._stage()
@@ -842,9 +835,32 @@ class AutomaticUpdates:
             )
             return True
 
-        logging.info("- Old root patches removed, restarting to install the new ones")
-        self._restart_with_prompt()
+        logging.info("- Old root patches removed, the new ones are installed at the next restart")
+        self._offer_restart()
         return True
+
+
+    def _offer_restart(self) -> None:
+        """
+        Ask for the restart that finishes a prepared root patch update
+
+        The user decides when: "Later" keeps the update prepared, and it finishes at
+        whatever restart comes next (asked again at every login until then).
+        """
+        if self._ask(
+            f"BridgePatcher {self.constants.patcher_version} has prepared the update of your root patches. "
+            "It finishes when your Mac restarts:\n"
+            "1. the new root patches are installed before the login window shows up\n"
+            "2. then your Mac restarts once more on its own\n\n"
+            "Until then, your Mac keeps working with its current root patches.\n\n"
+            "Save your work before restarting. Do not turn off your Mac while it updates.",
+            "Later",
+            "Restart Now",
+        ):
+            logging.info("- Restarting to finish the automatic root patch update")
+            self._restart_with_prompt()
+        else:
+            logging.info("- User chose to restart later, the update finishes at the next restart")
 
 
     # ------------------------------------------------------------------
@@ -937,11 +953,9 @@ class AutomaticUpdates:
         if state.get("OS Build") != self.constants.detected_os_build:
             return f"macOS changed in between ({state.get('OS Build')} -> {self.constants.detected_os_build})."
         try:
-            created = datetime.fromisoformat(str(state.get("Created")))
+            datetime.fromisoformat(str(state.get("Created")))
         except ValueError:
             return "The update's state is invalid."
-        if datetime.now() - created > STATE_MAX_AGE:
-            return "The update was prepared too long ago."
         return ""
 
 
@@ -1099,6 +1113,7 @@ class AutomaticUpdates:
                 return True
             if stage == Stage.REVERTED and Path(DAEMON_PATH).exists():
                 logging.info("- Automatic root patch update waits for a restart")
+                self._offer_restart()
                 return True
             # Neither running nor scheduled: it died
             stage = Stage.FAILED
