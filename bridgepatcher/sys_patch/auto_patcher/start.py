@@ -35,6 +35,7 @@ from ..patchsets import (
 )
 from .auto_update import (
     AutomaticUpdates,
+    RootPatchUpdate,
     AUTO_OPENCORE_INSTALLED_KEY,
 )
 
@@ -87,10 +88,19 @@ class StartAutomaticPatching:
         if self._check_for_updates() is True:
             return
 
+        # Root patches first: OpenCore is only installed on its own once the next boot
+        # can't meet the previous build's root patches (auto_update.py, step 3).
+        # OpenCore-only setups (no root patches installed) get NOT_NEEDED.
+        root_patch_update = automatic.prepare_root_patch_update()
+        if root_patch_update == RootPatchUpdate.DEFERRED:
+            # Offline: OpenCore waits for the root patches, both are tried again at
+            # the next login. No OpenCore prompt either, it would come up every login.
+            return
+
         if automatic.opencore_outdated():
-            # A notification, not a dialog: a dialog blocked the root patch update below
+            # A notification, not a dialog: a dialog blocked the restart prompt below
             # until the user clicked OK, so the update wasn't really automatic
-            if automatic.update_opencore():
+            if automatic.update_opencore(root_patch_update):
                 notifications.post(
                     self.constants,
                     "OpenCore Updated",
@@ -105,8 +115,13 @@ class StartAutomaticPatching:
                 )
         self._opencore_error = automatic.opencore_error
 
-        if utilities.check_seal() is False and automatic.update_root_patches() is True:
+        if root_patch_update == RootPatchUpdate.STAGED:
+            # After the OpenCore update: "Restart Now" restarts right away
+            automatic.offer_restart()
             return
+        # TURNED_OFF / STOPPED: the old root patches stay active. The seal is broken, so
+        # this goes on to the OpenCore prompt below (_determine_if_versions_match()),
+        # which says why OpenCore wasn't updated automatically.
 
         if utilities.check_seal() is True:
             logging.info("- Detected Snapshot seal intact, detecting patches")

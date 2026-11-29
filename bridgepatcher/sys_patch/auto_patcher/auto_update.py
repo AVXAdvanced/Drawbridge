@@ -10,18 +10,22 @@ Updates"). Neither setting needs Experimental Features.
 Flow (bridgepatcher/BridgePatcher#570, with the review's points addressed):
 
   Logged in, online (auto-patch LaunchAgent, or right after an in-app update):
-    1. OpenCore: if the booted OpenCore is older than the installed app, build it
-       and install it to the EFI partition OpenCore booted from. Takes effect at the
-       next restart, so it costs no restart of its own.
-    2. Root patches: if the installed root patches are from another build, run every
+    1. Root patches: if the installed root patches are from another build, run every
        check root patching itself would run (SIP, AMFI, SecureBootModel, FileVault,
        free space, a staged macOS update, ...) *before* touching anything. Then
        download and install everything patching needs (Kernel Debug Kit,
        MetallibSupportPkg). The PatcherSupportPkg must be the one bundled with the
        app. Nothing is left that needs the internet: the boot daemon below runs
        before login, without Wi-Fi. Offline, nothing is done until the next login.
-    3. Without asking: write the state file, install a one-shot LaunchDaemon and
+    2. Without asking: write the state file, install a one-shot LaunchDaemon and
        revert the root patches (in this session, takes effect at the next restart).
+    3. OpenCore: if the booted OpenCore is older than the installed app, build it
+       and install it to the EFI partition OpenCore booted from. Takes effect at the
+       next restart, so it costs no restart of its own. Only once the next boot can't
+       meet the previous build's root patches: none installed (OpenCore-only setups),
+       already this build's, or reverted in step 2. A new OpenCore booting the old
+       root patches (ex. after AMFIPass, AMFI or SIP settings changed) can keep the
+       Mac from booting, so then the user is asked instead (start.py).
     4. Ask for a restart: "Restart Now" restarts through loginwindow, "Later" leaves
        the update prepared. It then finishes at whatever restart comes next, and
        every login until then asks again. "Later" lasts at most 14 days: then a
@@ -123,6 +127,20 @@ class Stage:
     COMPLETED = "completed"  # Patched, restarting into the new snapshot
     FAILED    = "failed"     # Gave up, Mac left on Apple's sealed snapshot
     CANCELLED = "cancelled"  # Turned off in Settings in between
+
+class RootPatchUpdate:
+    """
+    Result of AutomaticUpdates.prepare_root_patch_update()
+    """
+    NOT_NEEDED = "not needed"  # Root patches are this build's, from a newer build, or none are installed
+    TURNED_OFF = "turned off"  # From another build, but automatic root patch updates are off
+    DEFERRED   = "deferred"    # From another build, offline: tried again at the next login
+    STOPPED    = "stopped"     # From another build, couldn't be prepared (user was told), they stay active
+    STAGED     = "staged"      # Reverted: the next boot is Apple's snapshot, the boot daemon patches
+
+# The previous build's root patches stay active at the next boot: the new OpenCore
+# must not be installed without asking (see the module docstring, step 3)
+OLD_ROOT_PATCHES_ACTIVE: set = {RootPatchUpdate.TURNED_OFF, RootPatchUpdate.DEFERRED, RootPatchUpdate.STOPPED}
 
 # The boot daemon patches once. A second start for the same state means the first
 # one died (crash, power loss, kernel panic) - try again is exactly the loop to avoid.
@@ -453,9 +471,14 @@ class AutomaticUpdates:
         return False
 
 
-    def update_opencore(self) -> bool:
+    def update_opencore(self, root_patch_update: str = RootPatchUpdate.NOT_NEEDED) -> bool:
         """
         Build OpenCore and install it to the EFI partition it booted from
+
+        Parameters:
+            root_patch_update: prepare_root_patch_update()'s result in this run. While
+                               the previous build's root patches stay active at the next
+                               boot, OpenCore is not installed (module docstring, step 3).
 
         Returns:
             bool: True if a new OpenCore was installed
@@ -467,6 +490,15 @@ class AutomaticUpdates:
         if global_settings.GlobalEnviromentSettings().read_property(AUTO_OPENCORE_INSTALLED_KEY) == self.constants.patcher_version:
             logging.info("- OpenCore of this build is already installed, waiting for a restart")
             return False
+
+        if root_patch_update in OLD_ROOT_PATCHES_ACTIVE:
+            # Not a failure the user is notified about: the OpenCore prompt start.py
+            # falls back to says why, and installing from there is the user's choice
+            return self._opencore_not_updated(
+                "The root patches of the previous BridgePatcher build are still installed, and the new OpenCore "
+                "might not boot with them. Update the root patches first from BridgePatcher's root patching menu",
+                failed=False,
+            )
 
         if self.constants.custom_model is not None:
             return self._opencore_not_updated("A custom model is set", failed=False)
@@ -817,19 +849,21 @@ class AutomaticUpdates:
         )
 
 
-    def update_root_patches(self) -> bool:
+    def prepare_root_patch_update(self) -> str:
         """
-        Logged-in part of the automatic root patch update
+        Logged-in part of the automatic root patch update, up to the revert
+
+        Doesn't ask for the restart: OpenCore is installed in between (start.py), and
+        "Restart Now" would restart before it. Call offer_restart() afterwards.
 
         Returns:
-            bool: True if the user was asked or told something about root patches
-                  (the auto patcher then stops prompting for this session)
+            str: a RootPatchUpdate value
         """
-        if not self.root_patches_outdated():
-            return False
+        if utilities.check_seal() is True or not self.root_patches_outdated():
+            return RootPatchUpdate.NOT_NEEDED
         if not auto_root_patch_updates_enabled():
             logging.info("- Automatic root patch updates are turned off")
-            return False
+            return RootPatchUpdate.TURNED_OFF
 
         # Offline, root patch detection hides what's missing: it keeps only the
         # networking patches and clears "Kernel Debug Kit / MetallibSupportPkg missing"
@@ -839,13 +873,13 @@ class AutomaticUpdates:
         # instead - often the network just wasn't up yet, so no notice for this.
         if network_handler.NetworkUtilities().verify_network_connection() is False:
             logging.info("- No internet connection, not updating root patches automatically until the next login")
-            return False
+            return RootPatchUpdate.DEFERRED
 
         detection, reason = self.preflight()
         if detection is None:
             logging.info(f"- Not updating root patches automatically: {reason}")
             self._skip_notice(reason)
-            return True
+            return RootPatchUpdate.STOPPED
 
         # Prepared without asking: nothing below needs a restart right away, the
         # user is only asked when to restart (see _offer_restart())
@@ -856,12 +890,12 @@ class AutomaticUpdates:
             # Once per build, like the other reasons: a failed download is tried
             # again at the next login and must not bring up a dialog every time
             self._skip_notice(f"Downloading what the update needs failed: {error}")
-            return True
+            return RootPatchUpdate.STOPPED
 
         error = self._stage()
         if error:
             self._notify("Root Patches Not Updated", f"{error}\n\nNothing was changed.")
-            return True
+            return RootPatchUpdate.STOPPED
 
         if not self._revert():
             self.clear()
@@ -869,11 +903,17 @@ class AutomaticUpdates:
                 "Root Patches Not Updated",
                 "Removing the old root patches failed. Nothing was changed, your Mac keeps its current root patches.",
             )
-            return True
+            return RootPatchUpdate.STOPPED
 
         logging.info("- Old root patches removed, the new ones are installed at the next restart")
+        return RootPatchUpdate.STAGED
+
+
+    def offer_restart(self) -> None:
+        """
+        Ask for the restart of an update prepare_root_patch_update() staged
+        """
         self._offer_restart(self.load_state())
-        return True
 
 
     @staticmethod
