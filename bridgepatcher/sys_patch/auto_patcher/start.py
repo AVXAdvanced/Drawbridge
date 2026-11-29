@@ -26,6 +26,7 @@ from ...support import (
     updates,
     global_settings,
     network_handler,
+    notifications,
     subprocess_wrapper,
 )
 from ..patchsets import (
@@ -86,13 +87,22 @@ class StartAutomaticPatching:
         if self._check_for_updates() is True:
             return
 
-        if automatic.opencore_outdated() and automatic.update_opencore():
+        if automatic.opencore_outdated():
             # A notification, not a dialog: a dialog blocked the root patch update below
             # until the user clicked OK, so the update wasn't really automatic
-            automatic._progress(
-                f"OpenCore was updated to {self.constants.patcher_version} automatically and is used from the next restart. "
-                "You can turn this off in Settings > App."
-            )
+            if automatic.update_opencore():
+                notifications.post(
+                    self.constants,
+                    "OpenCore Updated",
+                    f"OpenCore was updated to {self.constants.patcher_version} automatically and is used from the next restart. "
+                    "You can turn this off in Settings > App."
+                )
+            elif automatic.opencore_failed:
+                notifications.post(
+                    self.constants,
+                    "OpenCore Not Updated",
+                    f"OpenCore could not be updated automatically: {automatic.opencore_error}. See the log for details."
+                )
         self._opencore_error = automatic.opencore_error
 
         if utilities.check_seal() is False and automatic.update_root_patches() is True:
@@ -196,6 +206,7 @@ class StartAutomaticPatching:
             return False
 
         logging.info(f"- Found new version: {remote_version_str}")
+        updates.notify_new_version(self.constants, remote_version_str)
         self._show_update_dialog(update_dict, remote_version_str)
         return True
 

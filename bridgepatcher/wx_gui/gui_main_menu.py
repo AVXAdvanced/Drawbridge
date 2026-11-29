@@ -641,6 +641,10 @@ class MainFrame(wx.Frame):
             return
 
         logging.info(f"Newer version detected: {remote_version_str}")
+        if not manual:
+            # The automatic check: tell the user right away, the dialog or the
+            # automatic installation below behaves as before
+            updates.notify_new_version(self.constants, str(remote_version_str))
 
         changelog = """## Unable to fetch changelog\n\nPlease check the Github page for more information."""
         # The release notes come from the same release (and the same update channel)

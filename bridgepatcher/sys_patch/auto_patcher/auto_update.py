@@ -199,6 +199,9 @@ class AutomaticUpdates:
         # Why update_opencore() didn't install OpenCore, for the prompt the auto
         # patcher falls back to (start.py). Empty when there was nothing to report.
         self.opencore_error: str = ""
+        # Whether that was a failure the user is notified about right away, not a
+        # setup where OpenCore isn't updated automatically anyway (custom model, ...)
+        self.opencore_failed: bool = False
 
 
     # ------------------------------------------------------------------
@@ -430,9 +433,13 @@ class AutomaticUpdates:
         return None
 
 
-    def _opencore_not_updated(self, reason: str, error: bool = False) -> bool:
+    def _opencore_not_updated(self, reason: str, error: bool = False, failed: bool = True) -> bool:
         """
         Log and remember why OpenCore was not updated automatically
+
+        Parameters:
+            error:  Log as an error
+            failed: The update should have happened, notify the user (start.py)
 
         Returns:
             bool: always False, update_opencore()'s result
@@ -442,6 +449,7 @@ class AutomaticUpdates:
         else:
             logging.info(f"- {reason}, not updating OpenCore automatically")
         self.opencore_error = reason
+        self.opencore_failed = failed
         return False
 
 
@@ -461,11 +469,11 @@ class AutomaticUpdates:
             return False
 
         if self.constants.custom_model is not None:
-            return self._opencore_not_updated("A custom model is set")
+            return self._opencore_not_updated("A custom model is set", failed=False)
         if self.constants.host_is_hackintosh is True:
-            return self._opencore_not_updated("Hackintosh detected")
+            return self._opencore_not_updated("Hackintosh detected", failed=False)
         if self.constants.launcher_script is not None:
-            return self._opencore_not_updated("Running from source")
+            return self._opencore_not_updated("Running from source", failed=False)
 
         # Lazy imports: efi_builder and the installer pull in most of the app, and
         # sys_patch (which imports this package) must not depend on them
