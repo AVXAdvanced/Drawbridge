@@ -2,7 +2,7 @@
 ## 4.0.0.2000004.6 - 4.0.0 alpha 20.4.6
 This release:
 - extends automatic updates also to OpenCore and root patches. Automatic updates for OpenCore/Root Patching can be easily disabled via Settings > Turn Off Automatic OpenCore/Root Patches updates
-  - when online, root patches are updated without asking first: BridgePatcher prepares the update on its own and only asks when to restart. With "Later", it finishes at the next restart, whenever that is
+  - when online, root patches are updated without asking first: BridgePatcher prepares the update on its own and only asks when to restart. With "Later", it finishes at the next restart, within 14 days; on the last day only a restart is offered
   - OpenCore is also updated automatically on an external drive while macOS runs from the internal one, even on T2 Macs where OpenCore doesn't tell macOS which partition it booted from. You aren't asked to move OpenCore to the internal drive afterwards
   - after installing OpenCore, the EFI partition is unmounted again instead of staying mounted until it's ejected by hand or the Mac restarts: Spotlight indexing is turned off on the EFI partition, since Spotlight kept its index open there and blocked the unmount, and after an automatic OpenCore update the unmount is retried in the background for a few minutes
 
