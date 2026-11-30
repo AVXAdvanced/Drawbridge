@@ -72,7 +72,7 @@ jobs:
       - name: Set up Python (for the artwork and image text checks)
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       # OpenCV finds known artwork that is only part of a larger image (EMBEDDED_ART in license_guard.py)
       # and Dortania's drive icons, e.g. "EFI Boot" in boot picker screenshots (DRIVE_ICONS)
