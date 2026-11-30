@@ -602,7 +602,7 @@ class CheckBinaryUpdates:
 
         return first_version > second_version
 
-    def check_binary_updates(self, manual: bool = False, include_prerelease: Optional[bool] = None) -> Optional[dict]:
+    def check_binary_updates(self, manual: bool = False, include_prerelease: Optional[bool] = None, repair_helper: bool = True) -> Optional[dict]:
         """
         Check if any updates are available for the BridgePatcher binary.
         Automatic checks respect the snooze window; manual checks bypass it so
@@ -634,6 +634,11 @@ class CheckBinaryUpdates:
         off automatic update *checks*, contrary to what the setting promises
         ("the app will still automatically check for updates, but will not
         apply them automatically").
+
+        repair_helper=False skips the Privileged Helper Tool permission repair,
+        which asks for the administrator password. For checks nobody started
+        (update-check LaunchAgent): the check itself doesn't need the helper, and
+        installing a found update repairs it first anyway (run_as_root()).
         """
 
         # Running from source (BridgePatcher-GUI.command / python3 from the
@@ -671,7 +676,8 @@ class CheckBinaryUpdates:
 
         # Self-heal the Privileged Helper Tool's permissions before doing anything
         # network-related below. No-op (no prompt) unless a repair is actually needed.
-        self._ensure_privileged_helper_permissions()
+        if repair_helper is True:
+            self._ensure_privileged_helper_permissions()
 
         self.last_error = None
         self.network_failed = False
