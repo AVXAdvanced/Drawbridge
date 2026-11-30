@@ -305,6 +305,8 @@ jobs:
             const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
             const read = f => { try { return fs.readFileSync(`${dir}/${f}`, 'utf8').trim(); } catch { return null; } };
 
+            // No outcome file: the update job never got to its steps (e.g. no macOS runner was free)
+            const ran = read('outcome') !== null;
             const outcome = read('outcome') || 'unknown';
             const summary = read('summary.md');
             const failed = process.env.UPDATE_RESULT !== 'success' || outcome !== 'success' || summary === null;
@@ -338,8 +340,11 @@ jobs:
               `sobald ein Lauf nichts mehr findet. Fehlgeschlagen = kein Kext wurde geprüft; Warnungen = ein Kext braucht einen Menschen ` +
               `(neuere Version eines gepinnten oder nur beobachteten Kexts, fehlgeschlagener Navi-Build, ...).\n</details>\n\n`;
             if (failed) {
-              body += `## ❌ The check failed\n\nThe update script stopped (${outcome}), so kexts weren't checked and no update PR was opened. ` +
-                      `See the [run log](${runUrl}).\n\n`;
+              body += ran
+                ? `## ❌ The check failed\n\nThe update script stopped (${outcome}), so kexts weren't checked and no update PR was opened. ` +
+                  `See the [run log](${runUrl}).\n\n`
+                : `## ❌ The check didn't run\n\nThe update job ended (${process.env.UPDATE_RESULT}) before its first step, usually because GitHub had no macOS runner free. ` +
+                  `Kexts weren't checked and no update PR was opened. The next daily run retries; to check now, re-run the [run](${runUrl}).\n\n`;
             }
             if (warnings.length) {
               body += `## ⚠️ ${warnings.length} kext(s) need a maintainer\n\n` + warnings.map(w => `- ${w}`).join('\n') + `\n`;
