@@ -26,6 +26,13 @@ macOS for arm64), and has to stay universal2 (x86_64 + arm64), so this script:
      older, and runs `pip check`.
      If anything fails, the script exits with an error and nothing is proposed.
 
+It also reports newer releases it can't use, and why: for a release held back by a
+limit in requirements.txt (e.g. wxpython<4.2.5), it resolves again without that limit
+and checks the Mach-O files of the wheels that would be used, so a limit that is no
+longer needed is reported (as a warning on GitHub Actions) instead of holding the
+package back for good. For a release without usable wheels, it names the oldest
+macOS its wheels need.
+
 Downloads are hash-checked: wheels against the SHA-256 PyPI lists in the resolve
 report (both wheels of a merged pair), source releases against the SHA-256 from
 PyPI's JSON API. The build dependencies pip installs for a source build
@@ -50,6 +57,7 @@ Set ROOT_DIR to update a checkout other than the one this script is in.
 import argparse
 import base64
 import email.parser
+import functools
 import hashlib
 import json
 import os
@@ -61,10 +69,16 @@ import sysconfig
 import tempfile
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.specifiers import SpecifierSet
+from packaging.utils import (
+    InvalidWheelFilename,
+    canonicalize_name,
+    parse_wheel_filename,
+)
 from packaging.version import InvalidVersion, Version
 
 # The repository to update: ROOT_DIR, or the checkout this script lives in
@@ -84,6 +98,8 @@ MIN_MACOS_STR = ".".join(str(p) for p in MIN_MACOS["x86_64"])
 WHEEL_PLATFORMS = {arch: "macosx_{}_{}_{}".format(*version, arch) for arch, version in MIN_MACOS.items()}
 REQUIRED_ARCHS = tuple(MIN_MACOS)
 TARGET_DESCRIPTION = ", ".join(f"macOS {v[0]}.{v[1]} {arch}" for arch, v in MIN_MACOS.items())
+# Architectures each macOS wheel platform suffix contains
+WHEEL_ARCHS = {"x86_64": ("x86_64",), "intel": ("x86_64",), "arm64": ("arm64",), "universal2": ("x86_64", "arm64")}
 
 # Rounds of resolving both architectures again before giving up on them agreeing
 MAX_RESOLVE_ROUNDS = 10
@@ -244,10 +260,11 @@ def wheel_sources(canon: str, results: dict) -> dict:
     return {arch: results[arch][canon] for arch in REQUIRED_ARCHS}
 
 
+@functools.cache
 def latest_release(name: str) -> tuple:
-    """Newest final, not yanked release on PyPI, and the JSON for it."""
+    """Newest final, not yanked release on PyPI, and its files."""
     data = fetch_json(PYPI_JSON.format(name))
-    latest = None
+    latest, latest_files = None, []
     for raw, files in data["releases"].items():
         try:
             version = Version(raw)
@@ -256,8 +273,54 @@ def latest_release(name: str) -> tuple:
         if version.is_prerelease or not files or all(f.get("yanked") for f in files):
             continue
         if latest is None or version > latest:
-            latest = version
-    return latest, data
+            latest, latest_files = version, files
+    return latest, latest_files
+
+
+def python_fits(tag) -> bool:
+    """True if a wheel tag's interpreter and ABI run on CPython PYTHON_VERSION."""
+    ours = PYTHON_VERSION.replace(".", "")
+    if tag.interpreter in (f"cp{ours}", f"py{ours}", "py3"):
+        return tag.abi in (f"cp{ours}", "abi3", "none")
+    # Stable ABI wheels built for an older CPython 3
+    if tag.abi == "abi3" and tag.interpreter.startswith("cp3") and tag.interpreter[3:].isdigit():
+        return int(tag.interpreter[3:]) <= int(ours[1:])
+    return False
+
+
+def wheel_gaps(files: list) -> str:
+    """
+    Why none of a release's wheels runs on MIN_MACOS with Python PYTHON_VERSION, going by
+    the wheel tags (e.g. "its oldest x86_64 wheel needs macOS 14.0"). Empty if, by its
+    tags, a wheel runs on every arch: then a dependency holds the release back.
+    """
+    oldest = {}
+    for f in files:
+        if f.get("yanked") or not f["filename"].endswith(".whl"):
+            continue
+        try:
+            tags = parse_wheel_filename(f["filename"])[3]
+        except InvalidWheelFilename:
+            continue
+        for tag in tags:
+            if not python_fits(tag):
+                continue
+            if tag.platform == "any":
+                return ""
+            parts = tag.platform.split("_", 3)
+            if len(parts) != 4 or parts[0] != "macosx" or not (parts[1].isdigit() and parts[2].isdigit()):
+                continue
+            version = (int(parts[1]), int(parts[2]))
+            for arch in WHEEL_ARCHS.get(parts[3], ()):
+                if arch not in oldest or version < oldest[arch]:
+                    oldest[arch] = version
+    gaps = []
+    for arch, minimum in MIN_MACOS.items():
+        if arch not in oldest:
+            gaps.append(f"no {arch} wheel for Python {PYTHON_VERSION}")
+        elif oldest[arch] > minimum:
+            gaps.append(f"its oldest {arch} wheel needs macOS {oldest[arch][0]}.{oldest[arch][1]}")
+    return "; ".join(gaps)
 
 
 def sdist_sha256(name: str, version: Version) -> str:
@@ -268,16 +331,73 @@ def sdist_sha256(name: str, version: Version) -> str:
     raise ValueError(f"{name} {version} has no source release on PyPI")
 
 
-def plan_updates(installed: dict, requirements: list, resolved: dict) -> tuple:
-    """Returns (updates, held): updates is [(canonical, name, old, new)], held is [(name, installed, latest, reason)]."""
+def capped_packages(requirements: list) -> set:
+    """Canonical names of the packages a limit in requirements.txt holds below their newest release."""
+    capped = set()
+    for requirement in requirements:
+        if not requirement.specifier:
+            continue
+        latest, _ = latest_release(requirement.name)
+        if latest is not None and latest not in requirement.specifier:
+            capped.add(canonicalize_name(requirement.name))
+    return capped
+
+
+def check_caps(requirements: list, installed: dict, capped: set, workdir: Path) -> dict:
+    """
+    canonical name -> (version, problems) for the packages in capped: the version used
+    without the package's limit in requirements.txt, and what its wheels' Mach-O files
+    would break on MIN_MACOS. No problems means the limit may no longer be needed.
+    Packages that resolve to a version the limit allows anyway are left out.
+    """
+    uncapped = []
+    for requirement in requirements:
+        if canonicalize_name(requirement.name) in capped:
+            requirement = Requirement(str(requirement))
+            requirement.specifier = SpecifierSet()
+        uncapped.append(requirement)
     specifiers = {canonicalize_name(r.name): r.specifier for r in requirements}
-    updates, held = [], []
+    workdir.mkdir()
+    try:
+        results = resolve_all_archs(uncapped, installed, workdir)
+    except (ValueError, subprocess.CalledProcessError) as e:
+        print(f"Couldn't resolve without the limits in requirements.txt: {e}")
+        return {}
+
+    found, plans = {}, {}
+    for canon in sorted(capped):
+        if canon not in results["x86_64"]:
+            continue
+        version = results["x86_64"][canon][1]
+        if version in specifiers[canon]:
+            continue
+        try:
+            plans[canon] = wheel_sources(canon, results)
+            found[canon] = (version, [])
+        except ValueError as e:
+            found[canon] = (version, [str(e)])
+    if plans:
+        download_wheels(plans, workdir)
+        for canon, plan in plans.items():
+            found[canon][1].extend(wheel_problems(plan, workdir))
+    return found
+
+
+def plan_updates(installed: dict, requirements: list, resolved: dict, cap_results: dict) -> tuple:
+    """
+    Returns (updates, held, stale): updates is [(canonical, name, old, new)], held is
+    [(name, installed, latest, reason)], stale is [(name, limit, version)] for limits in
+    requirements.txt that hold back a version whose wheels passed the check (cap_results,
+    from check_caps()).
+    """
+    specifiers = {canonicalize_name(r.name): r.specifier for r in requirements}
+    updates, held, stale = [], [], []
     for canon, (name, version, _, _) in sorted(resolved.items()):
         old = installed.get(canon, (name, None))[1]
         if old is None or version > old:
             updates.append((canon, name, old, version))
         current = max(v for v in (old, version) if v is not None)
-        latest, _ = latest_release(name)
+        latest, files = latest_release(name)
         if latest is None or latest <= current:
             continue
         if old is not None and version < old:
@@ -285,11 +405,20 @@ def plan_updates(installed: dict, requirements: list, resolved: dict) -> tuple:
                       f"Newer releases need a build made by hand.")
         elif canon in specifiers and latest not in specifiers[canon]:
             reason = f"held by `{name}{specifiers[canon]}` in requirements.txt"
+            if canon in cap_results:
+                newest, problems = cap_results[canon]
+                if problems:
+                    shown = "; ".join(problems[:3]) + ("; ..." if len(problems) > 3 else "")
+                    reason += f". Without it {newest} would be used, but: {shown}"
+                else:
+                    reason += (f". **{newest} has wheels for {TARGET_DESCRIPTION} and their Mach-O files "
+                               f"passed the check, so the limit may no longer be needed.**")
+                    stale.append((name, str(specifiers[canon]), newest))
         else:
-            reason = (f"no wheel for {TARGET_DESCRIPTION} / Python {PYTHON_VERSION}, "
-                      f"or a dependency doesn't allow it")
+            gaps = wheel_gaps(files)
+            reason = f"{latest}: {gaps}" if gaps else f"{latest} has wheels, but a dependency doesn't allow it"
         held.append((name, old, latest, reason))
-    return updates, held
+    return updates, held, stale
 
 
 def delocate_merge(x86_64: Path, arm64: Path, destination: Path) -> None:
@@ -300,6 +429,37 @@ def delocate_merge(x86_64: Path, arm64: Path, destination: Path) -> None:
     if not merge:
         raise FileNotFoundError("delocate-merge not found, install delocate (`pip install delocate`)")
     subprocess.run([str(merge), str(x86_64), str(arm64), "-w", str(destination)], check=True)
+
+
+def download_wheels(plans: dict, workdir: Path) -> None:
+    """Download the wheels of plans (canonical name -> wheel_sources()), hash-checked, to workdir/<arch>."""
+    for arch in REQUIRED_ARCHS:
+        entries = [plan[arch] for plan in plans.values() if arch in plan]
+        if not entries:
+            continue
+        hashed = workdir / f"wheels-{arch}.txt"
+        hashed.write_text("".join(
+            f"{name}=={version} --hash=sha256:{sha256}\n" for name, version, sha256, _ in entries
+        ), encoding="utf-8")
+        pip("download", "--no-deps", "--quiet", "--require-hashes", "-d", str(workdir / arch),
+            *pip_resolve_args(arch), "-r", str(hashed))
+
+
+def wheel_problems(plan: dict, workdir: Path) -> list:
+    """
+    What the Mach-O files in the downloaded wheels of plan (from wheel_sources()) would
+    break on MIN_MACOS. A wheel that covers every arch on its own needs all slices; one
+    of a pair to merge only needs the slice for its arch.
+    """
+    problems = []
+    for arch, (_, _, _, filename) in plan.items():
+        archs = REQUIRED_ARCHS if len(plan) == 1 else (arch,)
+        with zipfile.ZipFile(workdir / arch / filename) as wheel:
+            for member in wheel.namelist():
+                slices = macho_archs(wheel.read(member))
+                if slices is not None:
+                    problems += macho_problems(f"{filename}: {member}", slices, archs)
+    return problems
 
 
 def install_updates(updates: list, results: dict, source_builds: set, workdir: Path) -> None:
@@ -314,16 +474,7 @@ def install_updates(updates: list, results: dict, source_builds: set, workdir: P
         plans = {canon: wheel_sources(canon, results) for canon, _, _ in wheels}
         downloads = workdir / "wheels"
         downloads.mkdir()
-        for arch in REQUIRED_ARCHS:
-            entries = [plan[arch] for plan in plans.values() if arch in plan]
-            if not entries:
-                continue
-            hashed = workdir / f"wheels-{arch}.txt"
-            hashed.write_text("".join(
-                f"{name}=={version} --hash=sha256:{sha256}\n" for name, version, sha256, _ in entries
-            ), encoding="utf-8")
-            pip("download", "--no-deps", "--quiet", "--require-hashes", "-d", str(workdir / arch),
-                *pip_resolve_args(arch), "-r", str(hashed))
+        download_wheels(plans, workdir)
         for canon, plan in sorted(plans.items()):
             if len(plan) == 1:
                 (arch, (_, _, _, filename)), = plan.items()
@@ -413,6 +564,31 @@ def macho_slice_info(data: bytes) -> tuple | None:
     return CPU_TYPES.get(cpu_type, hex(cpu_type)), (None if minos is None else (minos >> 16, (minos >> 8) & 0xFF))
 
 
+def macho_archs(data: bytes) -> dict | None:
+    """arch -> minimum macOS (or None) of each slice of a Mach-O file, None if data isn't one."""
+    if len(data) < 8:
+        return None
+    magic_be, magic_le = struct.unpack(">I", data[:4])[0], struct.unpack("<I", data[:4])[0]
+    if magic_be not in FAT_MAGICS and magic_le not in THIN_MAGICS:
+        return None
+    if magic_be == 0xCAFEBABE and struct.unpack(">I", data[4:8])[0] > 30:
+        return None  # Java class file, same magic
+    return dict(filter(None, (macho_slice_info(s) for s in macho_slices(data))))
+
+
+def macho_problems(label: str, slices: dict, archs: tuple) -> list:
+    """What a Mach-O file's slices (from macho_archs()) are missing or would break on MIN_MACOS for archs."""
+    problems = []
+    missing = [a for a in archs if a not in slices]
+    if missing:
+        problems.append(f"`{label}` has no {', '.join(missing)} slice")
+    for arch in archs:
+        minos = slices.get(arch)
+        if minos is not None and minos > MIN_MACOS[arch]:
+            problems.append(f"`{label}` needs macOS {minos[0]}.{minos[1]} on {arch}")
+    return problems
+
+
 def check_venv() -> list:
     """Problems that would stop the built app from running on MIN_MACOS, or that leak the runner's path."""
     problems = []
@@ -424,21 +600,9 @@ def check_venv() -> list:
         rel = path.relative_to(ROOT)
         if runner_path in data and path.suffix != ".pyc":
             problems.append(f"`{rel}` contains this machine's venv path")
-        if len(data) < 4:
-            continue
-        magic_be, magic_le = struct.unpack(">I", data[:4])[0], struct.unpack("<I", data[:4])[0]
-        if magic_be not in FAT_MAGICS and magic_le not in THIN_MAGICS:
-            continue
-        if magic_be == 0xCAFEBABE and struct.unpack(">I", data[4:8])[0] > 30:
-            continue  # Java class file, same magic
-        slices = dict(filter(None, (macho_slice_info(s) for s in macho_slices(data))))
-        missing = [a for a in REQUIRED_ARCHS if a not in slices]
-        if missing:
-            problems.append(f"`{rel}` has no {', '.join(missing)} slice")
-        for arch, oldest in MIN_MACOS.items():
-            minos = slices.get(arch)
-            if minos is not None and minos > oldest:
-                problems.append(f"`{rel}` needs macOS {minos[0]}.{minos[1]} on {arch}")
+        slices = macho_archs(data)
+        if slices is not None:
+            problems += macho_problems(str(rel), slices, REQUIRED_ARCHS)
     return problems
 
 
@@ -446,13 +610,22 @@ def fmt(version) -> str:
     return "—" if version is None else str(version)
 
 
-def write_summary(summary_file: str, updates: list, held: list, problems: list) -> None:
+def stale_message(name: str, limit: str, version: Version) -> str:
+    return (f"`{name}{limit}` in requirements.txt holds back {name} {version}, whose wheels for "
+            f"{TARGET_DESCRIPTION} passed the Mach-O check. Check why the limit was set; if the reason is gone, "
+            f"relax it and this workflow proposes the update (to be tested on High Sierra before merging).")
+
+
+def write_summary(summary_file: str, updates: list, held: list, stale: list, problems: list) -> None:
     lines = ["## Python packages in .bridgepatcher-venv", ""]
     if updates:
         lines += ["| Package | Installed | New |", "|---|---|---|"]
         lines += [f"| {name} | {fmt(old)} | {new} |" for _, name, old, new in updates]
     else:
         lines.append(f"All packages are on the newest version that runs on {TARGET_DESCRIPTION} (universal2).")
+    if stale:
+        lines += ["", "> [!NOTE]", "> Limits in requirements.txt that may no longer be needed:"]
+        lines += [f"> - {stale_message(*entry)}" for entry in stale]
     if held:
         lines += ["", "### Newer release not used", "", "| Package | Installed | Latest | Why |", "|---|---|---|---|"]
         lines += [f"| {name} | {fmt(old)} | {latest} | {reason} |" for name, old, latest, reason in held]
@@ -482,12 +655,18 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="venv-update-") as tmp:
         workdir = Path(tmp)
         results = resolve_all_archs(requirements, installed, workdir)
-        updates, held = plan_updates(installed, requirements, results["x86_64"])
+        capped = capped_packages(requirements)
+        cap_results = check_caps(requirements, installed, capped, workdir / "caps") if capped else {}
+        updates, held, stale = plan_updates(installed, requirements, results["x86_64"], cap_results)
 
         for _, name, old, new in updates:
             print(f"{name}: {fmt(old)} -> {new}")
         for name, old, latest, reason in held:
             print(f"{name}: {latest} not used ({reason})")
+        for entry in stale:
+            # A warning annotation, so it shows on the run even when nothing is updated
+            prefix = "::warning title=Limit in requirements.txt may be outdated::" if os.environ.get("GITHUB_ACTIONS") == "true" else "NOTE: "
+            print(prefix + stale_message(*entry))
 
         problems = []
         if updates and not args.check:
@@ -500,7 +679,7 @@ def main() -> int:
                 problems.append("`pip check` found broken dependencies (see the log)")
 
     if args.summary:
-        write_summary(args.summary, updates, held, problems)
+        write_summary(args.summary, updates, held, stale, problems)
     for problem in problems:
         print(f"ERROR: {problem}", file=sys.stderr)
     if problems:
