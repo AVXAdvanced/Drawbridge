@@ -1,6 +1,6 @@
 name: Update venv packages
 
-# Once a day, checks whether the Python packages in .bridgepatcher-venv (the venv the
+# Once a week, checks whether the Python packages in .bridgepatcher-venv (the venv the
 # app is built from, see build-release.yml) have a newer version that still runs on
 # macOS 10.13 High Sierra (Intel) and macOS 11 Big Sur (Apple Silicon) and, if so,
 # opens a PR that updates them. It runs .github/scripts/update_venv_packages.py, which:
@@ -45,7 +45,7 @@ name: Update venv packages
 
 on:
   schedule:
-    - cron: "47 4 * * *"   # daily, 04:47 UTC
+    - cron: "47 4 * * 1"   # weekly, Mondays 04:47 UTC
   workflow_dispatch:
 
 permissions: {}
@@ -229,7 +229,7 @@ jobs:
             echo
             echo "Only wheels that run on macOS 10.13 (x86_64) and macOS 11.0 (arm64) were used: universal2 wheels as published, separate x86_64 and arm64 wheels merged into universal2 with delocate-merge. Downloads were checked against the SHA-256 PyPI lists, and every Mach-O file in the venv was checked for an x86_64 slice that runs on 10.13 and an arm64 slice that runs on 11.0. Read the changelogs of the updated packages, especially PyInstaller, pyobjc and wxPython."
             echo
-            echo "Opened by the daily update-venv-packages run. It's closed automatically when a newer update replaces it or \`$BASE\` is already up to date."
+            echo "Opened by the weekly update-venv-packages run. It's closed automatically when a newer update replaces it or \`$BASE\` is already up to date."
             echo
             echo "<details><summary>Deutsch</summary>"
             echo
