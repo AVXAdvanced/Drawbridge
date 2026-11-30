@@ -1,5 +1,5 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
-## 4.0.0.2000004.6 - 4.0.0 alpha 20.4.7
+## 4.0.0.2000004.7 - 4.0.0 alpha 20.4.7
 This release:
 - extends automatic updates also to OpenCore and root patches. They can be turned off in Settings > App with "Turn Off Auto OpenCore Updates" and "Turn Off Auto Root Patch Updates"
   - when online, root patches are updated without asking first: BridgePatcher prepares the update on its own and only asks when to restart. With "Later", it finishes at the next restart. If the Mac hasn't restarted after 14 days, it restarts on its own after a 10 minute warning
