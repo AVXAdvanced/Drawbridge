@@ -13,7 +13,9 @@ macOS for arm64), and has to stay universal2 (x86_64 + arm64), so this script:
      the newer version is capped and both are resolved again, until every package
      has the same version on both architectures. Installed packages are named
      directly because some only come in through markers that depend on the Mac pip
-     runs on (pyobjc picks its framework packages by platform_release),
+     runs on (pyobjc picks its framework packages by platform_release). Dependencies
+     that only apply on macOS 10.13 x86_64 or 11.0 arm64 (markers evaluated as there,
+     not as on the Mac pip runs on) are added by name the same way,
   2. upgrades every installed package that resolved to a newer version, never
      downgrades. A package with a universal2 wheel for macOS 10.13 or older (or a
      pure Python one) is installed from it; otherwise its x86_64 and arm64 wheels
@@ -72,6 +74,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from packaging.markers import default_environment
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import (
@@ -100,6 +103,25 @@ REQUIRED_ARCHS = tuple(MIN_MACOS)
 TARGET_DESCRIPTION = ", ".join(f"macOS {v[0]}.{v[1]} {arch}" for arch, v in MIN_MACOS.items())
 # Architectures each macOS wheel platform suffix contains
 WHEEL_ARCHS = {"x86_64": ("x86_64",), "intel": ("x86_64",), "arm64": ("arm64",), "universal2": ("x86_64", "arm64")}
+
+
+
+def darwin_release(macos: tuple) -> str:
+    """Darwin kernel release (platform_release) of a macOS version: 10.13 -> 17.0.0, 11.0 -> 20.0.0."""
+    major, minor = macos
+    return f"{minor + 4 if major == 10 else major + 9}.0.0"
+
+
+# Environment markers as Python on the oldest macOS of each arch sees them. pip evaluates
+# markers on the machine it runs on (a current macOS on arm64), even with --platform, so
+# dependencies that only apply there (pyobjc-framework-PubSub: platform_release < "18.0",
+# i.e. macOS 10.13 and older) would otherwise never be resolved.
+TARGET_MARKERS = {
+    arch: {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix",
+           "platform_machine": arch, "platform_release": darwin_release(version),
+           "platform_version": f"Darwin Kernel Version {darwin_release(version)}"}
+    for arch, version in MIN_MACOS.items()
+}
 
 # Rounds of resolving both architectures again before giving up on them agreeing
 MAX_RESOLVE_ROUNDS = 10
@@ -170,12 +192,27 @@ def read_requirements() -> tuple:
     return requirements, source_builds
 
 
-def resolve(requirements: list, installed: dict, caps: dict, arch: str, workdir: Path) -> dict:
+def target_dependencies(item: dict, arch: str) -> set:
+    """Canonical names of what a package in pip's resolve report needs on the oldest macOS of arch."""
+    environment = {**default_environment(), **TARGET_MARKERS[arch]}
+    extras = [""] + list(item.get("requested_extras") or [])
+    needed = set()
+    for line in item["metadata"].get("requires_dist") or []:
+        requirement = Requirement(line)
+        if requirement.marker is None or any(
+                requirement.marker.evaluate({**environment, "extra": extra}) for extra in extras):
+            needed.add(canonicalize_name(requirement.name))
+    return needed
+
+
+def resolve(requirements: list, installed: dict, caps: dict, arch: str, workdir: Path, extra_names=()) -> tuple:
     """
-    canonical name -> (name, version, sha256, wheel file name) of the newest wheels that
-    run on the oldest macOS supported on arch, with no package newer than its cap.
+    Returns (resolved, missing): resolved is canonical name -> (name, version, sha256,
+    wheel file name) of the newest wheels that run on the oldest macOS supported on arch,
+    with no package newer than its cap. missing is the canonical names of dependencies the
+    resolved packages need on that macOS (see TARGET_MARKERS) but pip left out.
     """
-    names = [str(r) for r in requirements] + [name for name, _ in installed.values()]
+    names = [str(r) for r in requirements] + [name for name, _ in installed.values()] + list(extra_names)
     req_file = workdir / "resolve.txt"
     req_file.write_text("\n".join(names) + "\n", encoding="utf-8")
     constraints = workdir / "caps.txt"
@@ -186,15 +223,16 @@ def resolve(requirements: list, installed: dict, caps: dict, arch: str, workdir:
         "--report", str(report), "--target", str(workdir / "target"),
         *pip_resolve_args(arch), "-r", str(req_file), "-c", str(constraints),
     )
-    resolved = {}
+    resolved, needed = {}, set()
     for item in json.loads(report.read_text(encoding="utf-8"))["install"]:
+        needed |= target_dependencies(item, arch)
         name, version = item["metadata"]["name"], Version(item["metadata"]["version"])
         sha256 = item["download_info"].get("archive_info", {}).get("hashes", {}).get("sha256")
         if not sha256:
             raise ValueError(f"pip's resolve report has no SHA-256 for {name} {version}")
         filename = urllib.parse.unquote(urllib.parse.urlsplit(item["download_info"]["url"]).path.rsplit("/", 1)[-1])
         resolved[canonicalize_name(name)] = (name, version, sha256, filename)
-    return resolved
+    return resolved, needed - resolved.keys()
 
 
 def resolve_all_archs(requirements: list, installed: dict, workdir: Path) -> dict:
@@ -205,10 +243,20 @@ def resolve_all_archs(requirements: list, installed: dict, workdir: Path) -> dic
     arm64 (macOS 11) than on x86_64 (macOS 10.13). Each such package is capped at the
     older of the two and both are resolved again, until they agree. Caps only ever go
     down, so this ends; MAX_RESOLVE_ROUNDS is a safety net.
+
+    Dependencies that only apply on the oldest macOS of an arch (see TARGET_MARKERS) are
+    added by name for every arch and resolved again, like the installed packages.
     """
-    caps = {}
+    caps, extra_names = {}, set()
     for _ in range(MAX_RESOLVE_ROUNDS):
-        results = {arch: resolve(requirements, installed, caps, arch, workdir) for arch in REQUIRED_ARCHS}
+        results, missing = {}, set()
+        for arch in REQUIRED_ARCHS:
+            results[arch], arch_missing = resolve(requirements, installed, caps, arch, workdir, sorted(extra_names))
+            missing |= arch_missing
+        if missing - extra_names:
+            print("Needed on " + TARGET_DESCRIPTION + " only, adding: " + ", ".join(sorted(missing - extra_names)))
+            extra_names |= missing
+            continue
         versions = {arch: {canon: entry[1] for canon, entry in result.items()} for arch, result in results.items()}
         packages = set().union(*(v.keys() for v in versions.values()))
         differing = {}
