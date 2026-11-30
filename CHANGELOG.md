@@ -1,4 +1,14 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000004.8 - 4.0.0 alpha 20.4.8
+This release:
+- the OpenCore boot picker now shows which BridgePatcher build an EFI came from, e.g. "BridgePatcher 4.0.0.2000004.8 (SSD)". BridgePatcher writes a disk label next to the installed OpenCore, as Dortania's OpenCore Legacy Patcher does (ported from Dortania fc45c41, #900). If the label can't be written, the OpenCore install still goes ahead. EFIs installed as `BOOTx64.efi` don't get a label, since they have no CoreServices folder. Build and install OpenCore again to get it, thx @Jazzzny and Dortania
+- fixes the background update check asking for the administrator password every 6 hours, and on every retry while offline, until someone answered it (#899). The check itself doesn't need the Privileged Helper Tool, so it no longer repairs it first. When it finds an update, the app opens and repairs the helper as before, while you're in front of the Mac
+- fixes several problems with automatic updates in the background (#898):
+  - an update installed by the background update check was stopped before it finished: the installer reloaded the update-check LaunchAgent, which ended the process that was installing the update. The installer now only loads the update check if it isn't loaded yet, and the new build starts in its own session
+  - the new build that BridgePatcher opens after an update no longer quits as soon as the old process exits. Before, OpenCore and the root patches weren't updated until the next login, and never on Macs with only OpenCore installed (no root patches), since they have no auto-patch LaunchAgent. This part takes effect once the LaunchAgents are loaded again: the update check at the next login, the auto-patch agent the next time root patching installs it
+  - at login, the automatic root patcher no longer shows an "Update Now?" dialog for an app update that the background update check is already installing. With automatic updates on, it leaves the update to the background update check, and the new build then updates OpenCore and the root patches
+  - the automatic root patch update's startup step and its 14-day restart deadline opened the BridgePatcher window as root before login, instead of running in the background. After the old root patches were reverted, the Mac then stayed without root patches, and it asked for another restart at every login
+
 ## 4.0.0.2000004.7 - 4.0.0 alpha 20.4.7
 This release:
 - extends automatic updates also to OpenCore and root patches. They can be turned off in Settings > App with "Turn Off Auto OpenCore Updates" and "Turn Off Auto Root Patch Updates"
