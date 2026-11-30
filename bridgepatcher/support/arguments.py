@@ -209,7 +209,12 @@ class arguments:
         while True:
             try:
                 checker = updates.CheckBinaryUpdates(self.constants)
-                update_dict = checker.check_binary_updates()
+                # No administrator prompt for the helper repair: this runs every 6
+                # hours, often with nobody at the Mac, and asked again at every run
+                # (and every retry while offline) until the prompt was answered.
+                # Only an update found here needs the helper, and installing it
+                # repairs it first.
+                update_dict = checker.check_binary_updates(repair_helper=False)
             except Exception as e:
                 logging.error(f"- Update check failed: {e}")
                 logging.exception("Stack Trace:")
