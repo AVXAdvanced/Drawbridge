@@ -973,6 +973,10 @@ class Constants:
         return self._opencore_utility_path("macserial")
 
     @property
+    def disklabel_path(self):
+        return self._opencore_utility_path("disklabel")
+
+    @property
     def vault_path(self):
         return self.payload_path / Path("Tools/CreateVault/sign.command")
 
