@@ -91,6 +91,11 @@ jobs:
           fi
           git -C pr -c advice.detachedHead=false checkout -q "$fetched"
 
+      # The Python the app is built with, so the check parses code the way it will run
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - name: Install pyflakes
         run: python3 -m pip install --quiet --disable-pip-version-check pyflakes==4.0.1
 
@@ -199,6 +204,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      # The Python the app is built with, so the check parses code the way it will run
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
 
       - name: Install pyflakes
         run: python3 -m pip install --quiet --disable-pip-version-check pyflakes==4.0.1
