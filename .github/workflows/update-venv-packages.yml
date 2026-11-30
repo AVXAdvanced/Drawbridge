@@ -12,12 +12,15 @@ name: Update venv packages
 #     merges its separate x86_64 and arm64 wheels (wxPython since 4.2.3) into a
 #     universal2 wheel with delocate-merge
 #   - keeps the limits set in requirements.txt (e.g. wxpython<4.2.5) and reports newer
-#     releases they hold back
+#     releases they hold back. It resolves again without each such limit and checks the
+#     Mach-O files of the wheels that would be used: if they pass, the limit may no
+#     longer be needed, which shows as a warning on the run even when nothing is updated
 #   - builds the packages requirements.txt marks with --no-binary (PyInstaller) from
 #     source with MACOSX_DEPLOYMENT_TARGET=10.13
 #   - fails if any Mach-O file in the venv lacks an x86_64 slice for macOS 10.13 or
 #     older or an arm64 slice for macOS 11.0 or older, or if `pip check` fails
 #   - lists newer releases it couldn't use, and why, under "Newer release not used"
+#     (for a release without usable wheels: the oldest macOS its wheels need)
 # pip runs the venv's own interpreter, so this needs macOS and the python.org
 # framework Python that actions/setup-python installs (the same one the build uses).
 #
