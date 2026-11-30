@@ -75,7 +75,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Install Bandit
         run: python3 -m pip install --quiet --disable-pip-version-check "$BANDIT"
