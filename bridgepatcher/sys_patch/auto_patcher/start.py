@@ -11,6 +11,8 @@ import markdown2
 import subprocess
 import webbrowser
 
+from pathlib import Path
+
 from packaging import version
 
 from ... import constants
@@ -28,6 +30,7 @@ from ...support import (
     network_handler,
     notifications,
     subprocess_wrapper,
+    endpoint_health,
 )
 from ..patchsets import (
     HardwarePatchsetDetection,
@@ -38,6 +41,11 @@ from .auto_update import (
     RootPatchUpdate,
     AUTO_OPENCORE_INSTALLED_KEY,
 )
+
+
+# Installed by the PKG (ci_tooling/build_modules/package.py), see
+# support/arguments.py _check_updates_handler()
+UPDATE_CHECK_AGENT_PATH: str = "/Library/LaunchAgents/com.bridgepatcher.bridgepatcher.update-check.plist"
 
 
 class StartAutomaticPatching:
@@ -221,9 +229,35 @@ class StartAutomaticPatching:
             return False
 
         logging.info(f"- Found new version: {remote_version_str}")
+
+        if self._update_installed_in_background(update_dict):
+            # The update-check LaunchAgent (also started at login) opens the patcher,
+            # which installs this update without asking. Asking here as well put a
+            # second "Update Now?" dialog on top of an update already being installed.
+            # The new build updates OpenCore and the root patches on its own once it's
+            # installed (--update_installed, gui_main_menu.py _start_automatic_updates()).
+            logging.info("- Installed automatically by the background update check, leaving it to that")
+            return True
+
         updates.notify_new_version(self.constants, remote_version_str)
         self._show_update_dialog(update_dict, remote_version_str)
         return True
+
+
+    def _update_installed_in_background(self, update_dict: dict) -> bool:
+        """
+        Whether the background update check installs this update without asking
+
+        Same conditions as the main menu's automatic install (gui_main_menu.py
+        _check_for_updates(), 'ask_first'), which is what that check ends up in.
+        """
+        if self.constants.launcher_script is not None:
+            return False
+        if update_dict.get("ChannelSwitch", False):
+            return False
+        if self.constants.auto_update is False and not endpoint_health.updates_forced():
+            return False
+        return Path(UPDATE_CHECK_AGENT_PATH).exists()
 
 
     def _fetch_changelog(self, remote_version_str: str, sha256: str = None, asset: str = None) -> str:
