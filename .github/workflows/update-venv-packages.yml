@@ -2,16 +2,21 @@ name: Update venv packages
 
 # Once a day, checks whether the Python packages in .bridgepatcher-venv (the venv the
 # app is built from, see build-release.yml) have a newer version that still runs on
-# macOS 10.13 High Sierra and, if so, opens a PR that updates them. It runs
-# .github/scripts/update_venv_packages.py, which:
-#   - resolves requirements.txt plus every installed package using only wheels for macOS 10.13 or older,
-#     universal2, CPython 3.13, or pure Python, and upgrades what resolved to a newer
-#     version. It never downgrades: wxPython only ships thin x86_64/arm64 wheels since
-#     4.2.3, so the hand-made universal2 build in the venv is kept and reported.
+# macOS 10.13 High Sierra (Intel) and macOS 11 Big Sur (Apple Silicon) and, if so,
+# opens a PR that updates them. It runs .github/scripts/update_venv_packages.py, which:
+#   - resolves requirements.txt plus every installed package for CPython 3.13 twice:
+#     with only wheels for macOS 10.13 x86_64 and with only wheels for macOS 11.0 arm64
+#     (universal2 and pure Python wheels count for both), until both agree on every
+#     version, and upgrades what resolved to a newer version. It never downgrades.
+#   - installs a package from its universal2 (10.13 or older) or pure Python wheel, or
+#     merges its separate x86_64 and arm64 wheels (wxPython since 4.2.3) into a
+#     universal2 wheel with delocate-merge
+#   - keeps the limits set in requirements.txt (e.g. wxpython<4.2.5) and reports newer
+#     releases they hold back
 #   - builds the packages requirements.txt marks with --no-binary (PyInstaller) from
 #     source with MACOSX_DEPLOYMENT_TARGET=10.13
 #   - fails if any Mach-O file in the venv lacks an x86_64 slice for macOS 10.13 or
-#     older or an arm64 slice, or if `pip check` fails
+#     older or an arm64 slice for macOS 11.0 or older, or if `pip check` fails
 #   - lists newer releases it couldn't use, and why, under "Newer release not used"
 # pip runs the venv's own interpreter, so this needs macOS and the python.org
 # framework Python that actions/setup-python installs (the same one the build uses).
@@ -66,8 +71,10 @@ jobs:
         with:
           python-version: "3.13"
 
+      # delocate (delocate-merge) merges separate x86_64 and arm64 wheels into universal2,
+      # like ci_tooling/build_modules/universal2.py does for builds from source
       - name: Install the script's dependencies
-        run: python3 -m pip install --quiet --upgrade pip packaging
+        run: python3 -m pip install --quiet --upgrade pip packaging delocate
 
       - name: Update venv packages
         run: |
@@ -215,15 +222,15 @@ jobs:
             cat "$RUNNER_TEMP/in/summary.md"
             echo
             echo "> [!IMPORTANT]"
-            echo "> Everything in \`.bridgepatcher-venv\` is bundled into BridgePatcher.app. Download the app built from this branch and start it on macOS 10.13 High Sierra and on a current macOS (Intel and Apple Silicon) before merging. This PR is never merged automatically."
+            echo "> Everything in \`.bridgepatcher-venv\` is bundled into BridgePatcher.app. Download the app built from this branch and start it on macOS 10.13 High Sierra (Intel), macOS 11 Big Sur (Apple Silicon) and a current macOS before merging. This PR is never merged automatically."
             echo
-            echo "Only wheels for macOS 10.13 or older (universal2) were used, downloads were checked against the SHA-256 PyPI lists, and every Mach-O file in the venv was checked for an x86_64 slice that runs on 10.13 and an arm64 slice. Read the changelogs of the updated packages, especially PyInstaller and pyobjc."
+            echo "Only wheels that run on macOS 10.13 (x86_64) and macOS 11.0 (arm64) were used: universal2 wheels as published, separate x86_64 and arm64 wheels merged into universal2 with delocate-merge. Downloads were checked against the SHA-256 PyPI lists, and every Mach-O file in the venv was checked for an x86_64 slice that runs on 10.13 and an arm64 slice that runs on 11.0. Read the changelogs of the updated packages, especially PyInstaller, pyobjc and wxPython."
             echo
             echo "Opened by the daily update-venv-packages run. It's closed automatically when a newer update replaces it or \`$BASE\` is already up to date."
             echo
             echo "<details><summary>Deutsch</summary>"
             echo
-            echo "Automatische Aktualisierung der Python-Pakete in \`.bridgepatcher-venv\` auf die neuesten Versionen, die noch unter macOS 10.13 High Sierra laufen (nur universal2-Wheels für 10.13 oder älter). Alles im venv landet in BridgePatcher.app: bitte vor dem Mergen die mit diesem Branch gebaute App unter High Sierra und unter einem aktuellen macOS (Intel und Apple Silicon) starten. Der PR wird nie automatisch gemergt und automatisch geschlossen, wenn eine neuere Aktualisierung ihn ersetzt oder \`$BASE\` schon aktuell ist."
+            echo "Automatische Aktualisierung der Python-Pakete in \`.bridgepatcher-venv\` auf die neuesten Versionen, die noch unter macOS 10.13 High Sierra (Intel) und macOS 11 Big Sur (Apple Silicon) laufen (universal2-Wheels für 10.13 oder älter, sonst getrennte x86_64- und arm64-Wheels, mit delocate-merge zu universal2 zusammengeführt). Alles im venv landet in BridgePatcher.app: bitte vor dem Mergen die mit diesem Branch gebaute App unter High Sierra (Intel), Big Sur (Apple Silicon) und einem aktuellen macOS starten. Der PR wird nie automatisch gemergt und automatisch geschlossen, wenn eine neuere Aktualisierung ihn ersetzt oder \`$BASE\` schon aktuell ist."
             echo "</details>"
           } > "$RUNNER_TEMP/pr.md"
 

@@ -4,25 +4,32 @@ Keep the packages in .bridgepatcher-venv up to date without dropping macOS 10.13
 
 The app is built with PyInstaller from the committed .bridgepatcher-venv, so every
 binary in it ends up in BridgePatcher.app. The app has to keep running on macOS
-10.13 High Sierra and has to stay universal2 (x86_64 + arm64), so this script:
-  1. resolves requirements.txt plus every package already in the venv against PyPI,
-     using only wheels that are tagged for macOS 10.13 or older, universal2,
-     CPython 3.13 (or pure Python). Installed packages are named directly because
-     some only come in through markers that depend on the Mac pip runs on (pyobjc
-     picks its framework packages by platform_release),
-  2. upgrades every installed package that resolved to a newer version
-     (never downgrades: a package whose new releases only ship thin x86_64/arm64
-     wheels, like wxPython since 4.2.3, is kept and reported),
+10.13 High Sierra on Intel and on macOS 11 Big Sur on Apple Silicon (the first
+macOS for arm64), and has to stay universal2 (x86_64 + arm64), so this script:
+  1. resolves requirements.txt plus every package already in the venv against PyPI
+     twice, for CPython 3.13 (or pure Python): once with only wheels that run on
+     macOS 10.13 x86_64, once with only wheels that run on macOS 11.0 arm64
+     (universal2 wheels count for both, as pip treats them). Where the two disagree,
+     the newer version is capped and both are resolved again, until every package
+     has the same version on both architectures. Installed packages are named
+     directly because some only come in through markers that depend on the Mac pip
+     runs on (pyobjc picks its framework packages by platform_release),
+  2. upgrades every installed package that resolved to a newer version, never
+     downgrades. A package with a universal2 wheel for macOS 10.13 or older (or a
+     pure Python one) is installed from it; otherwise its x86_64 and arm64 wheels
+     (separate wheels, like wxPython since 4.2.3) are merged into a universal2
+     wheel with delocate-merge,
   3. builds the packages requirements.txt marks with --no-binary (PyInstaller)
      from their source release, with MACOSX_DEPLOYMENT_TARGET=10.13,
   4. checks every Mach-O file in the venv: it needs an x86_64 slice whose minimum
-     macOS is 10.13 or older and an arm64 slice, and runs `pip check`.
+     macOS is 10.13 or older and an arm64 slice whose minimum macOS is 11.0 or
+     older, and runs `pip check`.
      If anything fails, the script exits with an error and nothing is proposed.
 
 Downloads are hash-checked: wheels against the SHA-256 PyPI lists in the resolve
-report, source releases against the SHA-256 from PyPI's JSON API. The build
-dependencies pip installs for a source build (setuptools, wheel) come from PyPI
-over HTTPS but aren't hash-checked by pip.
+report (both wheels of a merged pair), source releases against the SHA-256 from
+PyPI's JSON API. The build dependencies pip installs for a source build
+(setuptools, wheel) come from PyPI over HTTPS but aren't hash-checked by pip.
 
 Entry-point scripts pip writes to .bridgepatcher-venv/bin get the interpreter path
 of the machine they're written on. They're rewritten to the path the rest of the
@@ -31,7 +38,8 @@ venv uses, so an update doesn't change every script in bin/.
 Has to run on macOS with the Python the venv was made from
 (/Library/Frameworks/Python.framework/Versions/3.13, which actions/setup-python
 installs), since pip uses the venv's interpreter. The Python running this script
-needs pip 22.3 or newer (for `pip --python`) and the `packaging` module.
+needs pip 22.3 or newer (for `pip --python`), the `packaging` module and, to merge
+x86_64 and arm64 wheels, `delocate` (delocate-merge, which needs lipo).
 
   update_venv_packages.py               update the venv in place
   update_venv_packages.py --check       only report, exit 1 if something can be updated
@@ -45,15 +53,18 @@ import email.parser
 import hashlib
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
+import sysconfig
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
+from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
 # The repository to update: ROOT_DIR, or the checkout this script lives in
@@ -64,12 +75,18 @@ PYTHON_VERSION = "3.13"
 SITE_PACKAGES = VENV / "lib" / f"python{PYTHON_VERSION}" / "site-packages"
 VENV_PYTHON = VENV / "bin" / f"python{PYTHON_VERSION}"
 
-# Oldest macOS BridgePatcher.app has to run on, and the wheel platform that matches it.
-# pip also accepts wheels for older macOS versions (macosx_10_9_universal2, ...).
-MIN_MACOS = (10, 13)
-MIN_MACOS_STR = ".".join(str(p) for p in MIN_MACOS)
-WHEEL_PLATFORM = "macosx_{}_{}_universal2".format(*MIN_MACOS)
-REQUIRED_ARCHS = ("x86_64", "arm64")
+# Oldest macOS BridgePatcher.app has to run on, per architecture (arm64 Macs start at
+# macOS 11), and the wheel platform that matches it. pip expands each platform to every
+# wheel that runs there: older macOS versions and universal2 (macosx_10_9_universal2,
+# ...; for arm64 also universal2 wheels for 10.x, whose arm64 part needs 11.0 anyway).
+MIN_MACOS = {"x86_64": (10, 13), "arm64": (11, 0)}
+MIN_MACOS_STR = ".".join(str(p) for p in MIN_MACOS["x86_64"])
+WHEEL_PLATFORMS = {arch: "macosx_{}_{}_{}".format(*version, arch) for arch, version in MIN_MACOS.items()}
+REQUIRED_ARCHS = tuple(MIN_MACOS)
+TARGET_DESCRIPTION = ", ".join(f"macOS {v[0]}.{v[1]} {arch}" for arch, v in MIN_MACOS.items())
+
+# Rounds of resolving both architectures again before giving up on them agreeing
+MAX_RESOLVE_ROUNDS = 10
 
 PYPI_JSON = "https://pypi.org/pypi/{}/json"
 
@@ -96,11 +113,11 @@ def pip(*args: str, env: dict | None = None) -> None:
     )
 
 
-def pip_resolve_args() -> list:
-    """pip options that only allow wheels which run on MIN_MACOS as universal2."""
+def pip_resolve_args(arch: str) -> list:
+    """pip options that only allow wheels which run on the oldest macOS supported on arch."""
     return [
         "--only-binary=:all:",
-        "--platform", WHEEL_PLATFORM,
+        "--platform", WHEEL_PLATFORMS[arch],
         "--python-version", PYTHON_VERSION,
         "--implementation", "cp",
         "--abi", "cp" + PYTHON_VERSION.replace(".", ""),
@@ -137,16 +154,21 @@ def read_requirements() -> tuple:
     return requirements, source_builds
 
 
-def resolve(requirements: list, installed: dict, workdir: Path) -> dict:
-    """canonical name -> (name, version, sha256) of the newest wheels that run on MIN_MACOS."""
+def resolve(requirements: list, installed: dict, caps: dict, arch: str, workdir: Path) -> dict:
+    """
+    canonical name -> (name, version, sha256, wheel file name) of the newest wheels that
+    run on the oldest macOS supported on arch, with no package newer than its cap.
+    """
     names = [str(r) for r in requirements] + [name for name, _ in installed.values()]
     req_file = workdir / "resolve.txt"
     req_file.write_text("\n".join(names) + "\n", encoding="utf-8")
-    report = workdir / "resolve.json"
+    constraints = workdir / "caps.txt"
+    constraints.write_text("".join(f"{name}<={version}\n" for name, version in sorted(caps.items())), encoding="utf-8")
+    report = workdir / f"resolve-{arch}.json"
     pip(
         "install", "--dry-run", "--ignore-installed", "--quiet",
         "--report", str(report), "--target", str(workdir / "target"),
-        *pip_resolve_args(), "-r", str(req_file),
+        *pip_resolve_args(arch), "-r", str(req_file), "-c", str(constraints),
     )
     resolved = {}
     for item in json.loads(report.read_text(encoding="utf-8"))["install"]:
@@ -154,8 +176,72 @@ def resolve(requirements: list, installed: dict, workdir: Path) -> dict:
         sha256 = item["download_info"].get("archive_info", {}).get("hashes", {}).get("sha256")
         if not sha256:
             raise ValueError(f"pip's resolve report has no SHA-256 for {name} {version}")
-        resolved[canonicalize_name(name)] = (name, version, sha256)
+        filename = urllib.parse.unquote(urllib.parse.urlsplit(item["download_info"]["url"]).path.rsplit("/", 1)[-1])
+        resolved[canonicalize_name(name)] = (name, version, sha256, filename)
     return resolved
+
+
+def resolve_all_archs(requirements: list, installed: dict, workdir: Path) -> dict:
+    """
+    arch -> resolve() result, with every package on the same version for all archs.
+
+    pip resolves one platform at a time, so a package can resolve to a newer version on
+    arm64 (macOS 11) than on x86_64 (macOS 10.13). Each such package is capped at the
+    older of the two and both are resolved again, until they agree. Caps only ever go
+    down, so this ends; MAX_RESOLVE_ROUNDS is a safety net.
+    """
+    caps = {}
+    for _ in range(MAX_RESOLVE_ROUNDS):
+        results = {arch: resolve(requirements, installed, caps, arch, workdir) for arch in REQUIRED_ARCHS}
+        versions = {arch: {canon: entry[1] for canon, entry in result.items()} for arch, result in results.items()}
+        packages = set().union(*(v.keys() for v in versions.values()))
+        differing = {}
+        for canon in packages:
+            found = [v[canon] for v in versions.values() if canon in v]
+            if len(found) != len(versions) or len(set(found)) > 1:
+                differing[canon] = min(found)
+        if not differing:
+            return results
+        new_caps = {**caps, **differing}
+        if new_caps == caps:
+            # Nothing left to cap: a package is only needed on one arch
+            break
+        caps = new_caps
+        print("Architectures disagree, capping: " + ", ".join(f"{c}<={v}" for c, v in sorted(differing.items())))
+    details = [
+        canon + " (" + ", ".join(f"{arch} {fmt(v.get(canon))}" for arch, v in versions.items()) + ")"
+        for canon in sorted(differing)
+    ]
+    raise ValueError("x86_64 and arm64 don't resolve to the same packages and versions: " + ", ".join(details))
+
+
+def runs_on_all_archs(filename: str) -> bool:
+    """True for a pure Python wheel or a universal2 wheel whose x86_64 part runs on MIN_MACOS["x86_64"]."""
+    for tag in parse_wheel_filename(filename)[3]:
+        if tag.platform == "any":
+            return True
+        parts = tag.platform.split("_")
+        if (len(parts) == 4 and parts[0] == "macosx" and parts[3] == "universal2"
+                and (int(parts[1]), int(parts[2])) <= MIN_MACOS["x86_64"]):
+            return True
+    return False
+
+
+def wheel_sources(canon: str, results: dict) -> dict:
+    """
+    arch -> (name, version, sha256, file name) of the wheels to install canon from: one
+    wheel if it runs on every arch, otherwise one per arch, to merge with delocate-merge.
+    """
+    for arch in REQUIRED_ARCHS:
+        if runs_on_all_archs(results[arch][canon][3]):
+            return {arch: results[arch][canon]}
+    for arch in REQUIRED_ARCHS:
+        platforms = {tag.platform for tag in parse_wheel_filename(results[arch][canon][3])[3]}
+        if not all(p.endswith("_" + arch) for p in platforms):
+            # e.g. a universal2 wheel for macOS 11 picked for arm64: its x86_64 part
+            # can't be merged with the separate x86_64 wheel, and doesn't run on 10.13
+            raise ValueError(f"can't make a universal2 wheel of {canon} from {results[arch][canon][3]}")
+    return {arch: results[arch][canon] for arch in REQUIRED_ARCHS}
 
 
 def latest_release(name: str) -> tuple:
@@ -186,7 +272,7 @@ def plan_updates(installed: dict, requirements: list, resolved: dict) -> tuple:
     """Returns (updates, held): updates is [(canonical, name, old, new)], held is [(name, installed, latest, reason)]."""
     specifiers = {canonicalize_name(r.name): r.specifier for r in requirements}
     updates, held = [], []
-    for canon, (name, version, _) in sorted(resolved.items()):
+    for canon, (name, version, _, _) in sorted(resolved.items()):
         old = installed.get(canon, (name, None))[1]
         if old is None or version > old:
             updates.append((canon, name, old, version))
@@ -195,34 +281,59 @@ def plan_updates(installed: dict, requirements: list, resolved: dict) -> tuple:
         if latest is None or latest <= current:
             continue
         if old is not None and version < old:
-            reason = (f"only {version} has a {WHEEL_PLATFORM} wheel; the installed {old} is kept. "
-                      f"Newer releases need a universal2 build made by hand.")
+            reason = (f"only {version} has wheels for {TARGET_DESCRIPTION}; the installed {old} is kept. "
+                      f"Newer releases need a build made by hand.")
         elif canon in specifiers and latest not in specifiers[canon]:
             reason = f"held by `{name}{specifiers[canon]}` in requirements.txt"
         else:
-            reason = (f"no wheel for macOS {MIN_MACOS_STR} universal2 / Python {PYTHON_VERSION}, "
+            reason = (f"no wheel for {TARGET_DESCRIPTION} / Python {PYTHON_VERSION}, "
                       f"or a dependency doesn't allow it")
         held.append((name, old, latest, reason))
     return updates, held
 
 
-def install_updates(updates: list, resolved: dict, source_builds: set, workdir: Path) -> None:
-    wheels = [(name, new) for canon, name, _, new in updates if canon not in source_builds]
+def delocate_merge(x86_64: Path, arm64: Path, destination: Path) -> None:
+    """Merge a x86_64 and an arm64 wheel into a universal2 wheel in destination."""
+    merge = Path(sysconfig.get_path("scripts")) / "delocate-merge"
+    if not merge.exists():
+        merge = shutil.which("delocate-merge")
+    if not merge:
+        raise FileNotFoundError("delocate-merge not found, install delocate (`pip install delocate`)")
+    subprocess.run([str(merge), str(x86_64), str(arm64), "-w", str(destination)], check=True)
+
+
+def install_updates(updates: list, results: dict, source_builds: set, workdir: Path) -> None:
+    wheels = [(canon, name, new) for canon, name, _, new in updates if canon not in source_builds]
     sources = [(canon, name, new) for canon, name, _, new in updates if canon in source_builds]
 
     if wheels:
-        # Download the exact wheels pip resolved (hash-checked), then install them from
-        # that folder by name. Installing by name (not by file path) keeps pip from
+        # Download the exact wheels pip resolved (hash-checked) for each arch, merge the
+        # packages that have separate x86_64 and arm64 wheels, then install everything
+        # from one folder by name. Installing by name (not by file path) keeps pip from
         # writing a direct_url.json with the runner's path into the dist-info.
-        hashed = workdir / "wheels.txt"
-        hashed.write_text("".join(
-            f"{name}=={new} --hash=sha256:{resolved[canonicalize_name(name)][2]}\n" for name, new in wheels
-        ), encoding="utf-8")
+        plans = {canon: wheel_sources(canon, results) for canon, _, _ in wheels}
         downloads = workdir / "wheels"
-        pip("download", "--no-deps", "--quiet", "--require-hashes", "-d", str(downloads), *pip_resolve_args(), "-r", str(hashed))
+        downloads.mkdir()
+        for arch in REQUIRED_ARCHS:
+            entries = [plan[arch] for plan in plans.values() if arch in plan]
+            if not entries:
+                continue
+            hashed = workdir / f"wheels-{arch}.txt"
+            hashed.write_text("".join(
+                f"{name}=={version} --hash=sha256:{sha256}\n" for name, version, sha256, _ in entries
+            ), encoding="utf-8")
+            pip("download", "--no-deps", "--quiet", "--require-hashes", "-d", str(workdir / arch),
+                *pip_resolve_args(arch), "-r", str(hashed))
+        for canon, plan in sorted(plans.items()):
+            if len(plan) == 1:
+                (arch, (_, _, _, filename)), = plan.items()
+                shutil.copy2(workdir / arch / filename, downloads / filename)
+                continue
+            print(f"{canon}: merging {plan['x86_64'][3]} + {plan['arm64'][3]}")
+            delocate_merge(workdir / "x86_64" / plan["x86_64"][3], workdir / "arm64" / plan["arm64"][3], downloads)
         pip(
             "install", "--no-deps", "--no-index", "--no-compile", "--upgrade",
-            "--find-links", str(downloads), *[f"{name}=={new}" for name, new in wheels],
+            "--find-links", str(downloads), *[f"{name}=={new}" for _, name, new in wheels],
         )
 
     for canon, name, new in sources:
@@ -324,9 +435,10 @@ def check_venv() -> list:
         missing = [a for a in REQUIRED_ARCHS if a not in slices]
         if missing:
             problems.append(f"`{rel}` has no {', '.join(missing)} slice")
-        minos = slices.get("x86_64")
-        if minos is not None and minos > MIN_MACOS:
-            problems.append(f"`{rel}` needs macOS {minos[0]}.{minos[1]} on x86_64")
+        for arch, oldest in MIN_MACOS.items():
+            minos = slices.get(arch)
+            if minos is not None and minos > oldest:
+                problems.append(f"`{rel}` needs macOS {minos[0]}.{minos[1]} on {arch}")
     return problems
 
 
@@ -340,12 +452,12 @@ def write_summary(summary_file: str, updates: list, held: list, problems: list) 
         lines += ["| Package | Installed | New |", "|---|---|---|"]
         lines += [f"| {name} | {fmt(old)} | {new} |" for _, name, old, new in updates]
     else:
-        lines.append(f"All packages are on the newest version that runs on macOS {MIN_MACOS_STR} (universal2).")
+        lines.append(f"All packages are on the newest version that runs on {TARGET_DESCRIPTION} (universal2).")
     if held:
         lines += ["", "### Newer release not used", "", "| Package | Installed | Latest | Why |", "|---|---|---|---|"]
         lines += [f"| {name} | {fmt(old)} | {latest} | {reason} |" for name, old, latest, reason in held]
     if problems:
-        lines += ["", "> [!WARNING]", f"> The updated venv failed the macOS {MIN_MACOS_STR} / universal2 check:"]
+        lines += ["", "> [!WARNING]", f"> The updated venv failed the {TARGET_DESCRIPTION} / universal2 check:"]
         lines += [f"> - {p}" for p in problems]
     Path(summary_file).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -369,8 +481,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="venv-update-") as tmp:
         workdir = Path(tmp)
-        resolved = resolve(requirements, installed, workdir)
-        updates, held = plan_updates(installed, requirements, resolved)
+        results = resolve_all_archs(requirements, installed, workdir)
+        updates, held = plan_updates(installed, requirements, results["x86_64"])
 
         for _, name, old, new in updates:
             print(f"{name}: {fmt(old)} -> {new}")
@@ -379,7 +491,7 @@ def main() -> int:
 
         problems = []
         if updates and not args.check:
-            install_updates(updates, resolved, source_builds, workdir)
+            install_updates(updates, results, source_builds, workdir)
             restore_script_paths(original_prefix)
             problems = check_venv()
             try:
