@@ -470,6 +470,24 @@ class tui_disk_installation:
         except Exception as icon_error:
             logging.warning(f"Copying the icons failed (not critical): {icon_error}")
 
+        # BOOTx64.efi installs remove System/Library/CoreServices, so there is nothing to label
+        if (mount_path / Path("System/Library/CoreServices")).exists():
+            logging.info("Adding boot picker label")
+            is_release = (self.constants.commit_info[0] or "").startswith("refs/tags")
+            label_result = subprocess_wrapper.run_as_root(
+                [
+                    str(self.constants.disklabel_path),
+                    "-e",
+                    f"BridgePatcher {self.constants.patcher_version}{'' if is_release else ' Nightly'} ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})",
+                    str(mount_path / Path("System/Library/CoreServices/.disk_label")),
+                    str(mount_path / Path("System/Library/CoreServices/.disk_label_2x")),
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            if label_result.returncode != 0:
+                logging.warning("Adding the boot picker label failed (not critical):")
+                subprocess_wrapper.log(label_result)
+
         # Bereinigung & Unmount
         # FIX: Hier stand vorher ein Flag "OpenCore_EFI_Konfiguration_abgeschlossen", das nur beim
         # Unmount gesetzt wurde. Durch die Zuweisung in der Funktion war es eine lokale Variable:
