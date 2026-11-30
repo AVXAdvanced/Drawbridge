@@ -705,6 +705,8 @@ def check_cli_args():
         args.unpatch_sys_vol or
         args.validate or
         args.auto_patch or
+        args.auto_root_patch_update or
+        args.auto_root_patch_restart or
         args.prepare_for_update or
         args.cache_os or
         args.check_updates

@@ -732,7 +732,10 @@ class UpdateFrame(wx.Frame):
                 if (_macos_dir / _name).exists():
                     _executable = _macos_dir / _name
                     break
-            subprocess.Popen([str(_executable), "--update_installed"])
+            # Own session: this app may run inside a LaunchAgent's job (the background
+            # update check), and launchd kills the job's whole process group once this
+            # process exits a few seconds from now - the new build with it
+            subprocess.Popen([str(_executable), "--update_installed"], start_new_session=True)
         except Exception as e:
             logging.error("Das Starten des Aktualisierung durch den Builtin-Update-Instrument hat fehlgeschlagen.")
             logging.error("Launching the update via the builtin updater failed.")

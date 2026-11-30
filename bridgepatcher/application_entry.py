@@ -298,7 +298,7 @@ class BridgePatcher:
             self.constants.cli_mode = True
             self.constants.gui_mode = False
 
-            ignore_args = ["--auto_patch", "--gui_patch", "--gui_unpatch", "--update_installed", "--check_updates"]
+            ignore_args = ["--auto_patch", "--auto_root_patch_update", "--auto_root_patch_restart", "--gui_patch", "--gui_unpatch", "--update_installed", "--check_updates"]
 
             # If none of the specific arguments are in sys.argv
             if not any(x in sys.argv for x in ignore_args):
