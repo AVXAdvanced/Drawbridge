@@ -7,7 +7,9 @@ import os
 import plistlib
 import subprocess
 import re
+import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -299,6 +301,106 @@ class tui_disk_installation:
         else:
             return False
 
+    @staticmethod
+    def _validate_copy_source(source: Path) -> None:
+        """
+        Refuse sources that could make a copy read files other than the ones we built
+
+        The build folder and payloads are writable by the current user. A symlink or hard
+        link placed there would make a privileged copy read any root-only file and write
+        it to the (permission-less) FAT partition. Only plain directories and regular files
+        with a single link are accepted.
+
+        Raises:
+            ValueError: if 'source' or anything below it is not acceptable
+        """
+        def _check(path: Path) -> bool:
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode):
+                raise ValueError(f"{path} is a symbolic link")
+            if stat.S_ISDIR(st.st_mode):
+                return True
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"{path} is not a regular file")
+            if st.st_nlink != 1:
+                raise ValueError(f"{path} has {st.st_nlink} hard links")
+            return False
+
+        if _check(source):
+            for root, dirs, files in os.walk(source, followlinks=False):
+                for name in dirs + files:
+                    _check(Path(root) / name)
+
+
+    def _run_on_esp(self, command: list) -> None:
+        """
+        Run a file operation on the mounted ESP as the current user, like Dortania does
+
+        Root is only used if that fails (ex. an ESP mounted with ownership). Only for
+        commands whose sources are on the ESP itself or were checked with
+        _validate_copy_source(): never run a payload binary through this.
+
+        Raises on failure.
+        """
+        command = [str(argument) for argument in command]
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        if result.returncode == 0:
+            return
+        logging.warning(f"{' '.join(command[:2])} failed as the current user, retrying as root")
+        subprocess_wrapper.log(result)
+        subprocess_wrapper.run_as_root_and_verify(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+    def _copy_to_esp(self, source: Path, destination: Path) -> None:
+        """
+        Copy a file or folder from the build folder/payloads to 'destination' on the ESP
+
+        "cp -RP" never follows symbolic links (neither the source argument nor anything
+        below it); "cp -r" follows them on macOS.
+
+        Raises on failure.
+        """
+        source = Path(source)
+        destination = Path(destination)
+        self._validate_copy_source(source)
+        command = ["/bin/cp", "-RP", str(source), str(destination)]
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        if result.returncode == 0:
+            return
+
+        logging.warning(f"Copying {source.name} failed as the current user, retrying as root")
+        subprocess_wrapper.log(result)
+        # A partial copy would make "cp -R" copy into destination/<name> instead
+        if destination.exists() or destination.is_symlink():
+            subprocess_wrapper.run_as_root_and_verify(["/bin/rm", "-rf", str(destination)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # Checked again right before root reads it
+        self._validate_copy_source(source)
+        subprocess_wrapper.run_as_root_and_verify(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+    def _write_disk_label(self, label: str, core_services: Path) -> None:
+        """
+        Generate the boot picker label with disklabel and copy it to the ESP
+
+        disklabel lives in the payloads, which the current user can replace, so it is
+        never run as root (as in Dortania's install.py). It writes into a private
+        temporary folder; only the generated files are copied (see _copy_to_esp()).
+
+        Raises on failure.
+        """
+        with tempfile.TemporaryDirectory(prefix="bridgepatcher-disklabel-") as temporary_folder:
+            outputs = [Path(temporary_folder) / ".disk_label", Path(temporary_folder) / ".disk_label_2x"]
+            result = subprocess.run(
+                [str(self.constants.disklabel_path), "-e", label] + [str(output) for output in outputs],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
+            )
+            if result.returncode != 0:
+                subprocess_wrapper.log(result)
+                raise RuntimeError(f"disklabel exited with {result.returncode}")
+            for output in outputs:
+                self._copy_to_esp(output, core_services / output.name)
+
+
     def install_opencore(self, full_disk_identifier: str):
         """
         Install the built OpenCore to an EFI partition, see '_install_opencore()'
@@ -398,34 +500,25 @@ class tui_disk_installation:
                 return False
 
         # Start der Dateioperationen
+        # Like Dortania's install.py, every file operation on the mounted ESP runs as the current
+        # user: DiskArbitration mounts FAT volumes without ownership, so no root is needed. The
+        # sources (build folder, payloads) are writable by that user, so running "cp -r" and
+        # disklabel as root here let any process of the user read root-only files onto the ESP
+        # (symlinks are followed by "cp -r") or run its own code as root (replaced disklabel).
+        # Root is only a fallback for an ESP the user can't write to, see _run_on_esp().
         try:
-            # Da wir als Root gemountet haben, löschen/kopieren wir konsequent mit run_as_root
-            if (mount_path / "EFI/OC").exists():
-                logging.info("Removing existing EFI/OC folder")
-                subprocess_wrapper.run_as_root(["/bin/rm", "-rf", mount_path / "EFI/OC"])
+            for leftover in ("EFI/OC", "System", "boot.efi"):
+                if (mount_path / leftover).exists():
+                    logging.info(f"Removing existing {leftover}")
+                    self._run_on_esp(["/bin/rm", "-rf", str(mount_path / leftover)])
 
-            if (mount_path / "System").exists():
-                logging.info("Removing existing System folder")
-                subprocess_wrapper.run_as_root(["/bin/rm", "-rf", mount_path / "System"])
-
-            if (mount_path / "boot.efi").exists():
-                logging.info("Removing existing boot.efi")
-                subprocess_wrapper.run_as_root(["/bin/rm", mount_path / "boot.efi"])
-
-            logging.info("Mounting the EFI partition")
-            # FIX 6: run_as_root() only returned the CompletedProcess and never checked its exit code, so a
-            # failed "cp -r" (very common specifically on USB flash drives: privileged-helper permission
-            # errors on external/removable volumes, slow/cheap "Chinesium" media dropping out mid-copy,
-            # etc. -- see list_disks() above) was silently swallowed. The function then fell through all
-            # the way to "OpenCore Transfer complete" and returned True even though nothing was actually
-            # copied. Switched the critical file operations to run_as_root_and_verify(), which raises on a
-            # non-zero exit code and is caught by the existing except-block below (sys.exit(3)), so
-            # failures are now surfaced instead of hidden. Also capturing stdout/stderr so the failure
-            # reason shows up in the log instead of "None".
-            subprocess_wrapper.run_as_root_and_verify(["/bin/mkdir", "-p", mount_path / "EFI"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            # FIX 6: failures of the critical file operations raise (see _run_on_esp()) and are caught
+            # by the except-block below (sys.exit(3)) instead of being silently swallowed, which used
+            # to end in "OpenCore Transfer complete" with nothing copied.
+            self._run_on_esp(["/bin/mkdir", "-p", str(mount_path / "EFI")])
             logging.info("Copying OpenCore to the EFI partition")
-            subprocess_wrapper.run_as_root_and_verify(["/bin/cp", "-r", str(self.constants.opencore_release_folder / "EFI/OC"), str(mount_path / "EFI/OC")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            subprocess_wrapper.run_as_root_and_verify(["/bin/cp", "-r", str(self.constants.opencore_release_folder / "System"), str(mount_path / "System")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self._copy_to_esp(self.constants.opencore_release_folder / "EFI/OC", mount_path / "EFI/OC")
+            self._copy_to_esp(self.constants.opencore_release_folder / "System", mount_path / "System")
 
             # FIX 7: belt-and-braces check in case the privileged helper ever reports success (exit 0)
             # without the copy having actually landed on disk (seen with some external/USB edge cases).
@@ -436,16 +529,16 @@ class tui_disk_installation:
 
             if (self.constants.opencore_release_folder / "boot.efi").exists():
                 logging.info("Copying boot.efi to the EFI partition")
-                subprocess_wrapper.run_as_root_and_verify(["/bin/cp", str(self.constants.opencore_release_folder / "boot.efi"), str(mount_path / "boot.efi")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self._copy_to_esp(self.constants.opencore_release_folder / "boot.efi", mount_path / "boot.efi")
 
             if self.constants.boot_efi is True:
                 logging.info("Converting Bootstrap to BOOTx64.efi")
                 if (mount_path / "EFI/BOOT").exists():
-                    subprocess_wrapper.run_as_root_and_verify(["/bin/rm", "-rf", mount_path / "EFI/BOOT"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    self._run_on_esp(["/bin/rm", "-rf", str(mount_path / "EFI/BOOT")])
 
-                subprocess_wrapper.run_as_root_and_verify(["/bin/mkdir", "-p", mount_path / "EFI/BOOT"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                subprocess_wrapper.run_as_root_and_verify(["/bin/mv", str(mount_path / "System/Library/CoreServices/boot.efi"), str(mount_path / "EFI/BOOT/BOOTx64.efi")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                subprocess_wrapper.run_as_root_and_verify(["/bin/rm", "-rf", mount_path / "System"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self._run_on_esp(["/bin/mkdir", "-p", str(mount_path / "EFI/BOOT")])
+                self._run_on_esp(["/bin/mv", str(mount_path / "System/Library/CoreServices/boot.efi"), str(mount_path / "EFI/BOOT/BOOTx64.efi")])
+                self._run_on_esp(["/bin/rm", "-rf", str(mount_path / "System")])
 
         except Exception as e:
             logging.error(f"File operation failed during installation: {e}")
@@ -453,20 +546,23 @@ class tui_disk_installation:
             logging.info("Please try again later.")
             sys.exit(3)
 
-        # Volume-Icons setzen (Fehler hier kopieren wir sicherheitshalber auch als Root, da EFI geschützt ist)
+        # Volume-Icons setzen (not critical)
         try:
             if self._determine_sd_card(sd_type) is True:
                 logging.info("Adding SD Card icon")
-                subprocess_wrapper.run_as_root(["/bin/cp", str(self.constants.icon_path_sd), str(mount_path)])
+                icon_path = self.constants.icon_path_sd
             elif ssd_type is True:
                 logging.info("Adding SSD icon")
-                subprocess_wrapper.run_as_root(["/bin/cp", str(self.constants.icon_path_ssd), str(mount_path)])
+                icon_path = self.constants.icon_path_ssd
             elif disk_type == "USB":
                 logging.info("Adding USB stick icon")
-                subprocess_wrapper.run_as_root(["/bin/cp", str(self.constants.icon_path_external), str(mount_path)])
+                icon_path = self.constants.icon_path_external
             else:
                 logging.info("Adding internal hard disk icon")
-                subprocess_wrapper.run_as_root(["/bin/cp", str(self.constants.icon_path_internal), str(mount_path)])
+                icon_path = self.constants.icon_path_internal
+            # Full destination path, never the mount point itself: the root fallback removes the
+            # destination before retrying
+            self._copy_to_esp(Path(icon_path), mount_path / Path(icon_path).name)
         except Exception as icon_error:
             logging.warning(f"Copying the icons failed (not critical): {icon_error}")
 
@@ -474,19 +570,11 @@ class tui_disk_installation:
         if (mount_path / Path("System/Library/CoreServices")).exists():
             logging.info("Adding boot picker label")
             is_release = (self.constants.commit_info[0] or "").startswith("refs/tags")
-            label_result = subprocess_wrapper.run_as_root(
-                [
-                    str(self.constants.disklabel_path),
-                    "-e",
-                    f"BridgePatcher {self.constants.patcher_version}{'' if is_release else ' Nightly'} ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})",
-                    str(mount_path / Path("System/Library/CoreServices/.disk_label")),
-                    str(mount_path / Path("System/Library/CoreServices/.disk_label_2x")),
-                ],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE
-            )
-            if label_result.returncode != 0:
-                logging.warning("Adding the boot picker label failed (not critical):")
-                subprocess_wrapper.log(label_result)
+            label = f"BridgePatcher {self.constants.patcher_version}{'' if is_release else ' Nightly'} ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})"
+            try:
+                self._write_disk_label(label, mount_path / Path("System/Library/CoreServices"))
+            except Exception as label_error:
+                logging.warning(f"Adding the boot picker label failed (not critical): {label_error}")
 
         # Bereinigung & Unmount
         # FIX: Hier stand vorher ein Flag "OpenCore_EFI_Konfiguration_abgeschlossen", das nur beim
