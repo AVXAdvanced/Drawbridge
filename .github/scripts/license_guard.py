@@ -14,6 +14,7 @@ Env:   UPSTREAM_HOLDER (default "Dortania"), REPORT_PATH (default license-report
        BLAME_LIST (optional: JSON file with the details and the commits that introduced each violation)
 """
 import fnmatch
+import hashlib
 import io
 import json
 import os
@@ -106,6 +107,28 @@ KNOWN_ART = {
         ],
     },
 }
+# Compiled asset catalogs (Assets.car, a BOMStore file). The images inside are LZFSE-compressed,
+# so the image checks above can't see them. Dortania's published catalogs are matched by the
+# SHA-256 of the whole file - any path or extension, so a renamed copy is found too - and any other
+# catalog by the names compiled into it: Dortania's icon stack is called "oclp" ("oclp.iconstack",
+# "oclp/Group", "oclp1024x1024_...png"), so a catalog rebuilt from their icon still carries it.
+# Only fingerprints are stored here, never the files themselves.
+KNOWN_CAR = {
+    "41e01f0c3e91ea003bb561d99449054711891acefd0729a8fb15c31ef98051bc":
+        ("Dortania's preliminary macOS 26 app icon",
+         "dortania/OpenCore-Legacy-Patcher@5c8d0d967ddb905c70aaf5f40bcb7f80d37797cd"),
+    "be2f5ce06cb90a767fa8c1e42d708ed4dde5d93f584edff4e8a65d5769e7d2c4":
+        ("Dortania's Liquid Glass app icon",
+         "dortania/OpenCore-Legacy-Patcher@9f35856b392f5fb347c9c4092a2fecead868caaa"),
+    "7d1ab71b2bd8c911840774081df57443e1a5593919b0f32301f0965f09311d8d":
+        ("Dortania's updated Liquid Glass app icon",
+         "dortania/OpenCore-Legacy-Patcher@1d0dc5c989db07b1caa8dfe99af42f8161c6d7ba"),
+}
+KNOWN_CAR_SIZES = (1_139_544, 1_147_704, 2_795_560)  # cheap pre-filter for renamed copies
+CAR_MAGIC = b"BOMStore"
+CAR_EXT = (".car",)
+# The icon stack's name, not followed by a letter (so "oclpx" doesn't count)
+CAR_UPSTREAM_NAME_RE = re.compile(rb"(?<![A-Za-z0-9])oclp(?![A-Za-z])[\w./-]{0,24}", re.IGNORECASE)
 # Hamming distance (of 256 bits). Measured on this repo: copies 0-17, icons that embed
 # the logo 39-51, unrelated icons 59+.
 ART_COPY_MAX = 30      # -> violation
@@ -671,6 +694,24 @@ def scan_artwork(head, add):
                 add("warning", path, f"Might contain {art['name']}{where}",
                     [f"  Parts of this image look like {art['holder']}'s artwork {score}.",
                      "  Check by hand; if it shows the artwork, replace it."])
+
+    def check_asset_catalog(path, data):
+        known = KNOWN_CAR.get(hashlib.sha256(data).hexdigest())
+        if known:
+            name, source = known
+            add("violation", path, f"Copyrighted artwork: {name} (compiled asset catalog)",
+                [f"  This file is Dortania's own Assets.car from {source}.",
+                 "  Rebuild Assets.car from BridgePatcher's own icon (Icon Composer / actool)."])
+            return
+        if not data.startswith(CAR_MAGIC):
+            return
+        names = sorted({m.group(0).decode("ascii", "replace") for m in CAR_UPSTREAM_NAME_RE.finditer(data)})
+        if names:
+            add("violation", path, "Asset catalog built from Dortania's app icon (icon stack \"oclp\")",
+                [f"  Names compiled into this catalog: {', '.join(names[:5])}",
+                 "  Dortania's Liquid Glass icon is named \"oclp\"; a catalog that carries the name was built",
+                 "  from their icon. Rebuild Assets.car from BridgePatcher's own icon (Icon Composer / actool)."])
+
     rows = git("ls-tree", "-r", "-l", head).splitlines()
     ocr_on = tesseract_available()
     if not ocr_on:
@@ -702,6 +743,9 @@ def scan_artwork(head, add):
         if kind != "blob" or is_self(path) or size == "-" or int(size) > ART_MAX_BYTES:
             continue
         low = path.lower()
+        if low.endswith(CAR_EXT) or int(size) in KNOWN_CAR_SIZES:
+            check_asset_catalog(path, subprocess.run(["git", "cat-file", "blob", sha],
+                                                     capture_output=True, check=True).stdout)
         if low.endswith(IMAGE_EXT):
             data = subprocess.run(["git", "cat-file", "blob", sha], capture_output=True, check=True).stdout
             try:
