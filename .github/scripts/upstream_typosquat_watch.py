@@ -632,7 +632,7 @@ def scan_other_sites(previous, copycats):
             continue
         st, _, page = ts.fetch(f"https://{host}/")
         online = bool(st and st < 400) or bool(page)
-        if not st:
+        if not online:
             ts.confirm_down(host)
         if also.get(host):
             what = what.rstrip() + ("" if what.rstrip().endswith((".", "!", "?")) else ".")
@@ -1278,4 +1278,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ts.SiteBlocked as e:
+        summary(f"\nStopped: {e} may be blocking this runner. The Linux fallback job runs the scan instead.")
+        raise SystemExit(3) from None
