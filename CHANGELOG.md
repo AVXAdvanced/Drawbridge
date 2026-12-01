@@ -1,5 +1,8 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
 ## 4.0.0.2000004.8 - 4.0.0 alpha 20.4.8
+This update fixes a missing dependency called pyobjc-framework-PubSub
+
+## 4.0.0.2000004.8 - 4.0.0 alpha 20.4.8
 This release:
 - the OpenCore boot picker now shows which BridgePatcher build an EFI came from, e.g. "BridgePatcher 4.0.0.2000004.8 (SSD)". BridgePatcher writes a disk label next to the installed OpenCore, as Dortania's OpenCore Legacy Patcher does (ported from Dortania fc45c41, #900). If the label can't be written, the OpenCore install still goes ahead. EFIs installed as `BOOTx64.efi` don't get a label, since they have no CoreServices folder. Build and install OpenCore again to get it, thx @Jazzzny and Dortania
 - fixes the background update check asking for the administrator password every 6 hours, and on every retry while offline, until someone answered it (#899). The check itself doesn't need the Privileged Helper Tool, so it no longer repairs it first. When it finds an update, the app opens and repairs the helper as before, while you're in front of the Mac
