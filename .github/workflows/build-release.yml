@@ -20,12 +20,21 @@ jobs:
       contents: read
       issues: read
 
+  # Builds on the arm64 runner first. If that fails (and the gate passed, so there are no
+  # violations), build-x64 below retries the same steps on the Intel runner of the same
+  # macOS version. Keep both runs-on labels on the same macOS version when bumping it.
+  # The committed .bridgepatcher-venv is universal2, so it runs on both architectures.
   build:
     name: Build BridgePatcher
     needs: gate
     runs-on: macos-15
+    # A failure here isn't final: build-x64 takes over, and the run only fails if that
+    # fails too. Whether this job got through every step is reported by `built`.
+    continue-on-error: true
+    outputs:
+      built: ${{ steps.built.outputs.built }}
 
-    env:
+    env: &build-env
       # GitHub Information
       branch: ${{ github.ref }}
       commiturl: ${{ github.event_name == 'push' && github.event.head_commit.url || github.event_name == 'release' && github.event.release.html_url || format('{0}/{1}/commit/{2}', github.server_url, github.repository, github.sha) }}
@@ -38,7 +47,7 @@ jobs:
 
       # Release guard
       IGNORE_RELEASE_ARGS: ${{ github.event_name != 'release' && '--ignore-release' || '' }}
-    steps:
+    steps: &build-steps
       - name: Checkout BridgePatcher
         uses: actions/checkout@v4
 
@@ -205,18 +214,24 @@ jobs:
         with:
           name: AutoPkg-Assets.pkg
           path: ./dist/AutoPkg-Assets.pkg
+          # The arm64 attempt may have uploaded it before failing.
+          overwrite: true
 
       - name: Upload Installation Package to Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: BridgePatcher.pkg
           path: ./dist/BridgePatcher.pkg
+          # The arm64 attempt may have uploaded it before failing.
+          overwrite: true
 
       - name: Upload Uninstaller Package to Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: BridgePatcher-Uninstaller.pkg
           path: ./dist/BridgePatcher-Uninstaller.pkg
+          # The arm64 attempt may have uploaded it before failing.
+          overwrite: true
 
       - name: Upload packages to Release
         if: github.event_name == 'release'
@@ -236,6 +251,22 @@ jobs:
             --clobber \
             --repo "$GITHUB_REPOSITORY"
 
+      - name: Mark build as complete
+        id: built
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
+
+  # Fallback: same steps on the Intel (x64) runner of the same macOS version, only when the
+  # gate passed (no violations) and the arm64 build didn't get through.
+  build-x64:
+    name: Build BridgePatcher (x64 fallback)
+    needs: [gate, build]
+    if: >-
+      !cancelled() && needs.gate.result == 'success' &&
+      needs.build.outputs.built != 'true'
+    runs-on: macos-15-intel
+    env: *build-env
+    steps: *build-steps
+
   # If a published release couldn't be built or its packages couldn't be uploaded, the
   # release would stay up as "Latest" without (all of) its packages, and users and the
   # updater would get nothing. So it is taken down: turned back into a draft, the same way
@@ -246,10 +277,11 @@ jobs:
   # and publish the draft again - that starts a fresh build.
   takedown:
     name: Take down release if the build failed
-    needs: [gate, build]
+    needs: [gate, build, build-x64]
     if: >-
       always() && github.event_name == 'release' &&
-      (needs.gate.result != 'success' || needs.build.result != 'success')
+      (needs.gate.result != 'success' ||
+       (needs.build.outputs.built != 'true' && needs.build-x64.result != 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -262,7 +294,9 @@ jobs:
         uses: actions/github-script@v8
         env:
           GATE_RESULT: ${{ needs.gate.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
+          # arm64 built -> success; otherwise the x64 fallback's result, or the arm64 job's
+          # if the fallback never ran (e.g. the run was cancelled).
+          BUILD_RESULT: ${{ needs.build.outputs.built == 'true' && 'success' || (needs.build-x64.result != 'skipped' && needs.build-x64.result) || needs.build.result }}
         with:
           script: |
             const { owner, repo } = context.repo;
