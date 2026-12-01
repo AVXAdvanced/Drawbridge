@@ -1,5 +1,5 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
-## 4.0.0.2000004.8 - 4.0.0 alpha 20.4.8
+## 4.0.0.2000004.9 - 4.0.0 alpha 20.4.9
 This update fixes a missing dependency called pyobjc-framework-PubSub
 
 ## 4.0.0.2000004.8 - 4.0.0 alpha 20.4.8
