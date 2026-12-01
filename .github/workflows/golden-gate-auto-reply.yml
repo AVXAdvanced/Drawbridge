@@ -1,7 +1,8 @@
 name: Golden Gate auto-reply
 
 # Replies to issues that ask for macOS 27 "Golden Gate" (or newer) support,
-# explains why it is not possible on Intel/T2 Macs and recommends Apple silicon.
+# explains why it is not possible on Intel/T2 Macs and recommends Apple silicon
+# (plus Hao-Patcher when the issue names only non-T2 Intel Mac models).
 #
 # - Match in the TITLE      -> comment + label + close as "not planned"
 # - Match only in the BODY  -> comment + label, issue stays open
@@ -56,6 +57,25 @@ jobs:
             });
             if (comments.some(c => (c.body || '').includes(marker))) return;
 
+            // Recommend Hao-Patcher only when the issue names Intel Mac model
+            // identifiers (e.g. "MacBookPro11,4") and none of them has a T2 chip.
+            const T2_MODELS = new Set([
+              'macbookpro15,1', 'macbookpro15,2', 'macbookpro15,3', 'macbookpro15,4',
+              'macbookpro16,1', 'macbookpro16,2', 'macbookpro16,3', 'macbookpro16,4',
+              'macbookair8,1', 'macbookair8,2', 'macbookair9,1',
+              'macmini8,1', 'imac20,1', 'imac20,2', 'imacpro1,1', 'macpro7,1',
+            ]);
+            const modelPattern = /\b(MacBookPro|MacBookAir|MacBook|Macmini|iMacPro|iMac|MacPro)\s*(\d+)\s*,\s*(\d+)\b/gi;
+            const models = [...`${title}\n${body}`.matchAll(modelPattern)]
+              .map(m => `${m[1]}${m[2]},${m[3]}`.toLowerCase());
+            const isNonT2 = models.length > 0 && models.every(id => !T2_MODELS.has(id));
+
+            const haoSection = isNonT2 ? [
+              '- Your Mac does not have a T2 chip, so if you want to experiment, you could try [Hao-Patcher](https://github.com/lythka/hao-patcher). It is a separate, independent project that builds Golden Gate for Intel Macs by running its Apple silicon-only programs on the Intel CPU.',
+              '  > [!WARNING]',
+              '  > Hao-Patcher is a **pre-alpha developer preview** and currently targets 2012–2015 Macs. Installing it **erases the internal disk** and **lowers system security**. Only use it on a spare test Mac. Please report problems on [its issue tracker](https://github.com/lythka/hao-patcher/issues), not here — BridgePatcher cannot help with it.',
+            ] : [];
+
             const message = [
               marker,
               '### macOS 27 Golden Gate (and newer) cannot be supported',
@@ -71,6 +91,7 @@ jobs:
               '**What you can do:**',
               '- Keep using **macOS 26 Tahoe** on your Intel/T2 Mac — Apple continues to ship security updates for it for some time.',
               '- If you want Golden Gate, get an **Apple silicon Mac (M-series)**. Every M1 or newer Mac supports it. For the most advanced on-device Apple Intelligence features, an M3 or newer with at least 12 GB of memory is recommended.',
+              ...haoSection,
               '',
               titleMatch
                 ? '_This issue has been closed automatically. If it is actually about something else (for example a Tahoe bug), please say so and a maintainer will reopen it._'
