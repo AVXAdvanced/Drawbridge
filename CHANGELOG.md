@@ -1,4 +1,17 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000005 - 4.0.0 alpha 20.5
+This release:
+- fixes a vulnerability where installing OpenCore let other programs running as the logged-in user run their own code as root, or copy files only root can read onto the EFI partition (#914). After mounting the EFI partition, BridgePatcher ran every following step as root, including copying OpenCore from the build folder and running the `disklabel` tool from the app's payloads, although the user can change both. Since the Privileged Helper Tool doesn't ask for a password, any program running as that user could use this. Now only mounting the EFI partition runs as root, as in Dortania's original code, and everything else runs as the user. Root is only used as a fallback for an EFI partition the user can't write to. Then symbolic links, hard links and special files in the build folder are refused, and `disklabel` never runs as root.
+
+Impact: a malicious program running as the logged-in user, without knowing the administrator password, could get its own code run as root the next time OpenCore was installed, by replacing `disklabel`. Or it could put a symbolic link into the build folder, so that root copied a file only root can read onto the EFI partition. The EFI partition has no file permissions, so every user can read that file there.
+
+- new Liquid Glass icons: the app icon (light and dark), Build, Settings, Support and Installer are redrawn as translucent glass, with the same motifs and colours as before (#915)
+- replaces the macOS 26 app icon catalog (`Assets.car`), which still contained Dortania's Liquid Glass app icon, with one built from BridgePatcher's own icon (#915)
+
+Inside the repository:
+- fixes a vulnerability where an attacker could block the Linux runner from accessing the typosquatting site but let through on Windows, tricking GitHub Actions into thinking that the website is offline.
+Impact: an attacker may block the Linux UA but not block Windows, tricking GitHub Actions into thinking that certain typosquatting sites don't exist. This vulnerability is fixed by running the typosquatting actions on a Windows runner, and fall back to Linux if blocked.
+
 ## 4.0.0.2000004.9 - 4.0.0 alpha 20.4.9
 This update fixes a missing dependency called pyobjc-framework-PubSub
 
