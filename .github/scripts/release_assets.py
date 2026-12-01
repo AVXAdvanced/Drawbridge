@@ -351,7 +351,10 @@ def write_file(path, chunks):
     False when the file can't be created there; chunks are left unread then."""
     try:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        # O_NOFOLLOW doesn't exist on Windows (O_EXCL already refuses an existing file or link there),
+        # and O_BINARY keeps Windows from turning \n into \r\n
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_BINARY", 0), 0o600)
     except OSError:
         return False
     with os.fdopen(fd, "wb") as f:

@@ -20,17 +20,39 @@ concurrency:
 
 jobs:
   scan:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    # A failure here doesn't fail the run on its own: the Linux fallback job below takes over, and
+    # the run fails only if that fails too
+    continue-on-error: true
+    outputs:
+      done: ${{ steps.done.outputs.done }}
+    env: &env
+      PYTHONUTF8: "1"   # Windows defaults to cp1252 for files and pipes
     # Release assets of copies are downloaded to check them (see RELEASE_ASSET_MAX_MB) and copies are
     # scanned for malware (see MALWARE_SCANS_PER_RUN); results are kept in the tracker, so later runs
     # only download and scan what's new or changed
     timeout-minutes: 120
-    steps:
+    steps: &steps
+      # Windows runners check out text files with CRLF line endings; keep them as committed
+      # (malware_tree_scan.js reads its rules from malware-scan.yml line by line)
+      - name: Keep line endings as committed
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+
+      # ClamAV for the malware scan (lookalike_malware.py). Windows runners can't run the Linux
+      # clamav/clamav image that clamav_tree_scan.sh uses, so it's installed natively there (on the
+      # Linux fallback this does nothing). If it fails, the watch still runs and every repository
+      # keeps its last malware scan result.
+      - name: Install ClamAV
+        uses: ./.github/actions/setup-clamav
+        continue-on-error: true
 
       - name: Scan for typosquatting copies
         env:
@@ -80,3 +102,18 @@ jobs:
           MALWARE_RESCAN_DAYS: "7"
         run: python .github/scripts/typosquat_watch.py
 
+      - name: Mark the scan as done
+        id: done
+        shell: bash
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
+
+  # Runs the same steps on Linux when the Windows job didn't finish: no Windows runner, a step
+  # failed there, or a website blocked it (SITE_BLOCK_FALLBACK). Running again is safe: like every
+  # scheduled run, it re-scans and the tracker skips what's already filed.
+  scan-linux-fallback:
+    needs: scan
+    if: ${{ !cancelled() && needs.scan.result != 'skipped' && needs.scan.outputs.done != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env: *env
+    steps: *steps

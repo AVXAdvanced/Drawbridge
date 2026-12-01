@@ -197,9 +197,32 @@ def resolve(host):
         return []
 
 
+# With SITE_BLOCK_FALLBACK=true (the Windows job of the watch workflows), a website that blocks the
+# runner stops the scan before anything is filed, so the workflow's Linux fallback job runs it instead
+# (a block would otherwise look like a site that's down). The fallback itself has nowhere else to go,
+# so there a block is handled like any other error status.
+SITE_BLOCK_FALLBACK = os.environ.get("SITE_BLOCK_FALLBACK", "false").lower() == "true"
+# Bot challenges and firewall block pages of the big CDNs (Cloudflare, Akamai, Sucuri, Imperva)
+BLOCK_PAGE = re.compile(
+    r"<title>\s*(?:Just a moment\.\.\.|Attention Required! \| Cloudflare)\s*</title>|challenges\.cloudflare\.com"
+    r"|errors\.edgesuite\.net|Sucuri WebSite Firewall - Access Denied|Incapsula incident ID", re.I)
+
+
+class SiteBlocked(BaseException):
+    """A website blocked the runner (SITE_BLOCK_FALLBACK). BaseException, so the scan's own
+    "except Exception" error handling doesn't swallow it and file the site as down."""
+
+
+def blocked(status, headers, body):
+    """Whether an error response is a bot challenge or block page rather than the site's own answer."""
+    return status == 429 or (status in (403, 503) and (
+        (headers.get("cf-mitigated") or "").lower() == "challenge" or bool(BLOCK_PAGE.search(body))))
+
+
 def fetch(url, limit=2_000_000, error_body=False):
     """GET a page without running anything. Returns (status, final_url, html).
-    With error_body, the page sent along with an error status (e.g. a 404 page) is returned too."""
+    With error_body, the page sent along with an error status (e.g. a 404 page) is returned too.
+    Raises SiteBlocked when the site blocks the runner and SITE_BLOCK_FALLBACK is on."""
     for ctx in (ssl.create_default_context(), ssl._create_unverified_context()):
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
         try:
@@ -209,14 +232,18 @@ def fetch(url, limit=2_000_000, error_body=False):
                 return r.status, r.geturl(), body.decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             body = ""
-            if error_body:
+            if error_body or SITE_BLOCK_FALLBACK:
                 try:
                     ctype = e.headers.get("Content-Type", "")
-                    raw = e.read(limit) if ("html" in ctype or "text" in ctype) else b""
+                    raw = e.read(limit or 65536) if ("html" in ctype or "text" in ctype) else b""
                     body = raw.decode("utf-8", "replace")
                 except Exception:
                     pass
-            return e.code, e.geturl() or url, body
+            if SITE_BLOCK_FALLBACK and blocked(e.code, e.headers, body):
+                print(f"::warning::{url} blocks this runner (HTTP {e.code}); stopping so the Linux fallback runs the scan",
+                      flush=True)
+                raise SiteBlocked(url)
+            return e.code, e.geturl() or url, body if error_body else ""
         except urllib.error.URLError as e:
             if isinstance(e.reason, ssl.SSLError):
                 continue  # retry once without certificate verification
