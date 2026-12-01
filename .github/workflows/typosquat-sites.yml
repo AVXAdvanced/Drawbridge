@@ -22,9 +22,23 @@ concurrency:
 
 jobs:
   scan:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    # A failure here doesn't fail the run on its own: the Linux fallback job below takes over, and
+    # the run fails only if that fails too
+    continue-on-error: true
+    outputs:
+      done: ${{ steps.done.outputs.done }}
+    env: &env
+      PYTHONUTF8: "1"   # Windows defaults to cp1252 for files and pipes
     timeout-minutes: 45
-    steps:
+    steps: &steps
+      # Windows runners check out text files with CRLF line endings; keep them as committed
+      # (malware_tree_scan.js reads its rules from malware-scan.yml line by line)
+      - name: Keep line endings as committed
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -36,6 +50,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ORIGINAL_REPO: ${{ github.repository }}
           DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+          # On Windows, a website that blocks the runner stops the scan (before anything is filed) and
+          # the Linux fallback job runs it instead; on Linux a block counts like any error status
+          SITE_BLOCK_FALLBACK: ${{ runner.os == 'Windows' && 'true' || 'false' }}
           SITE_URL: ""   # empty = detected from the repo's GitHub Pages settings
           # Names whose typo variants are checked as domains under each TLD
           # bridgepatcher: the project's current name (the others are its former names)
@@ -111,3 +128,19 @@ jobs:
           # Forums, news, video and code sites that are never treated as content farms
           FARM_ALLOWLIST: "bridgepatcher.github.io reddit.com youtube.com youtu.be x.com twitter.com insanelymac.com tonymacx86.com macrumors.com forums.macrumors.com stackexchange.com stackoverflow.com apple.com wikipedia.org discord.com discord.gg gitlab.com"
         run: python .github/scripts/typosquat_sites.py
+
+      - name: Mark the scan as done
+        id: done
+        shell: bash
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
+
+  # Runs the same steps on Linux when the Windows job didn't finish: no Windows runner, a step
+  # failed there, or a website blocked it (SITE_BLOCK_FALLBACK). Running again is safe: like every
+  # scheduled run, it re-scans and the tracker skips what's already filed.
+  scan-linux-fallback:
+    needs: scan
+    if: ${{ !cancelled() && needs.scan.result != 'skipped' && needs.scan.outputs.done != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env: *env
+    steps: *steps

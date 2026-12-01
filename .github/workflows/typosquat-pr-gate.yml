@@ -29,9 +29,23 @@ jobs:
   gate:
     # A failed watch run didn't update the tracker, so there's nothing new to check
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    # A failure here doesn't fail the run on its own: the Linux fallback job below takes over, and
+    # the run fails only if that fails too
+    continue-on-error: true
+    outputs:
+      done: ${{ steps.done.outputs.done }}
+    env: &env
+      PYTHONUTF8: "1"   # Windows defaults to cp1252 for files and pipes
     timeout-minutes: 15
-    steps:
+    steps: &steps
+      # Windows runners check out text files with CRLF line endings; keep them as committed
+      # (malware_tree_scan.js reads its rules from malware-scan.yml line by line)
+      - name: Keep line endings as committed
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -47,3 +61,19 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           ALIASES: "OpenCore-Legacy-Patcher-T2 OCLP-T2"   # former names, as in typosquat-watch.yml
         run: python .github/scripts/typosquat_pr_gate.py
+
+      - name: Mark the scan as done
+        id: done
+        shell: bash
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
+
+  # Runs the same steps on Linux when the Windows job didn't finish: no Windows runner, a step
+  # failed there, or a website blocked it (SITE_BLOCK_FALLBACK). Running again is safe: like every
+  # scheduled run, it re-scans and the tracker skips what's already filed.
+  gate-linux-fallback:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.result != 'skipped' && needs.gate.outputs.done != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: *env
+    steps: *steps

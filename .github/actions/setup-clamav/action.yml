@@ -1,0 +1,28 @@
+name: Set up ClamAV
+description: >-
+  Installs ClamAV on Windows runners and downloads its signatures, for lookalike_malware.py. Windows
+  runners can't run the Linux clamav/clamav image that clamav_tree_scan.sh uses on Linux runners,
+  where this action does nothing. Puts clamscan on the PATH and its signature folder in
+  CLAMAV_DATABASE only once the signatures are in place.
+
+runs:
+  using: composite
+  steps:
+    - name: Install ClamAV and download its signatures
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        choco install clamav --no-progress -y
+        if ($LASTEXITCODE -ne 0) { throw "Installing ClamAV failed (exit $LASTEXITCODE)" }
+        $exe = Get-ChildItem -Path "$env:ProgramFiles\ClamAV", "$env:ChocolateyInstall\lib\clamav" `
+          -Filter clamscan.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $exe) { throw "clamscan.exe not found after installing ClamAV" }
+        $dir = $exe.DirectoryName
+        $db = Join-Path $env:RUNNER_TEMP "clamav-db"
+        New-Item -ItemType Directory -Force -Path $db | Out-Null
+        $conf = Join-Path $env:RUNNER_TEMP "freshclam.conf"
+        Set-Content -Path $conf -Encoding ascii -Value @("DatabaseMirror database.clamav.net", "DatabaseDirectory $db")
+        & (Join-Path $dir "freshclam.exe") "--config-file=$conf" --stdout
+        if ($LASTEXITCODE -ne 0) { throw "freshclam couldn't download the signatures (exit $LASTEXITCODE)" }
+        Add-Content -Path $env:GITHUB_PATH -Value $dir -Encoding utf8
+        Add-Content -Path $env:GITHUB_ENV -Value "CLAMAV_DATABASE=$db" -Encoding utf8
