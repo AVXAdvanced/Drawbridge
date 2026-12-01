@@ -227,8 +227,150 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
+          # --clobber: if an earlier attempt was taken down after uploading only some of the
+          # packages, publishing the release again replaces them instead of failing.
           gh release upload "$RELEASE_TAG" \
             ./dist/AutoPkg-Assets.pkg \
             ./dist/BridgePatcher.pkg \
             ./dist/BridgePatcher-Uninstaller.pkg \
+            --clobber \
             --repo "$GITHUB_REPOSITORY"
+
+  # If a published release couldn't be built or its packages couldn't be uploaded, the
+  # release would stay up as "Latest" without (all of) its packages, and users and the
+  # updater would get nothing. So it is taken down: turned back into a draft, the same way
+  # release-version-check.yml does it. That hides it from users and the updater but keeps
+  # the tag, the text and anything already uploaded. The newest remaining published release
+  # becomes "Latest" again, and an issue says which step failed and why.
+  # To retry: fix the problem (move the tag to the fixed commit if the code was at fault)
+  # and publish the draft again - that starts a fresh build.
+  takedown:
+    name: Take down release if the build failed
+    needs: [gate, build]
+    if: >-
+      always() && github.event_name == 'release' &&
+      (needs.gate.result != 'success' || needs.build.result != 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # turn the release back into a draft, set "Latest"
+      issues: write     # report why
+      actions: read     # find the failed jobs and steps of this run
+      checks: read      # read their error messages
+    steps:
+      - name: Take down the release and report why
+        uses: actions/github-script@v8
+        env:
+          GATE_RESULT: ${{ needs.gate.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const LABEL = 'release-build-failed';
+            const PING_MAINTAINERS = ['albert-steinhof', 'gandolf243'];
+            const rel = context.payload.release;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}/attempts/${context.runAttempt}`;
+            const code = s => '`' + String(s).replace(/`/g, "'") + '`';
+
+            // ---- Why did it fail? --------------------------------------------------
+            // Failed jobs of this run (the gate's jobs are listed as "Build gate / ..."),
+            // their failed steps, and the ::error:: messages they printed.
+            const reasons = [];
+            try {
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
+                { owner, repo, run_id: context.runId, attempt_number: context.runAttempt, per_page: 100 });
+              for (const job of jobs) {
+                if (!['failure', 'cancelled', 'timed_out'].includes(job.conclusion)) continue;
+                const steps = (job.steps || []).filter(s => ['failure', 'cancelled', 'timed_out'].includes(s.conclusion));
+                let errors = [];
+                try {
+                  const ann = await github.paginate(github.rest.checks.listAnnotations,
+                    { owner, repo, check_run_id: job.id, per_page: 100 });
+                  errors = ann.filter(a => a.annotation_level === 'failure')
+                    .map(a => a.message.trim().split('\n').slice(0, 5).join('\n').slice(0, 600));
+                } catch (e) { core.warning(`Couldn't read errors of ${job.name}: ${e.message}`); }
+                reasons.push({ job: job.name, url: job.html_url, conclusion: job.conclusion,
+                  steps: steps.map(s => s.name), errors: [...new Set(errors)].slice(0, 10) });
+              }
+            } catch (e) { core.warning(`Couldn't list the jobs of this run: ${e.message}`); }
+
+            const gate = process.env.GATE_RESULT, build = process.env.BUILD_RESULT;
+            const headline = gate !== 'success'
+              ? `The build gate didn't pass (${gate}), so nothing was built or uploaded.`
+              : build === 'cancelled' ? 'The build was cancelled before its packages were uploaded.'
+              : 'Building or uploading the packages failed.';
+
+            // ---- Take down -------------------------------------------------------------
+            let takenDown = false, takedownError = '';
+            try {
+              await github.rest.repos.updateRelease({ owner, repo, release_id: rel.id, draft: true });
+              takenDown = true;
+              core.warning(`Took down ${rel.tag_name} (now a draft): ${headline}`);
+            } catch (e) {
+              takedownError = e.message;
+              core.error(`Couldn't take down ${rel.tag_name}: ${e.message}`);
+            }
+
+            // Make the newest remaining published (non-pre)release "Latest" again explicitly,
+            // in case "Latest" had been pinned to the release that was just taken down.
+            let latest = null;
+            if (takenDown && !rel.prerelease) {
+              try {
+                const all = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
+                latest = all.filter(r => !r.draft && !r.prerelease && r.id !== rel.id)
+                  .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0] || null;
+                if (latest) await github.rest.repos.updateRelease({ owner, repo, release_id: latest.id, make_latest: 'true' });
+              } catch (e) { core.warning(`Couldn't set the previous release as Latest: ${e.message}`); latest = null; }
+            }
+
+            // ---- Report ----------------------------------------------------------------
+            const details = [];
+            for (const r of reasons) {
+              details.push(`### [${r.job}](${r.url}) – ${r.conclusion}`);
+              if (r.steps.length) details.push(`Failed step(s): ${r.steps.map(code).join(', ')}`);
+              if (r.errors.length) details.push('', '```', ...r.errors, '```');
+              details.push('');
+            }
+            if (!details.length) details.push('_Couldn\'t determine the failed steps; see the run log._', '');
+
+            const state = takenDown
+              ? `It was **taken down**: it's a draft again, so users and the updater no longer see it. Its tag, text and any files already uploaded are kept.${latest ? ` ${code(latest.tag_name)} is "Latest" again.` : ''}`
+              : `It could **not** be taken down (${takedownError}) – please turn it into a draft or delete it by hand.`;
+            const stateDe = takenDown
+              ? `Es wurde **zurückgezogen**: Es ist wieder ein Entwurf, Nutzer und der Updater sehen es nicht mehr. Tag, Text und bereits hochgeladene Dateien bleiben erhalten.${latest ? ` ${code(latest.tag_name)} ist wieder "Latest".` : ''}`
+              : `Es konnte **nicht** zurückgezogen werden (${takedownError}) – bitte von Hand in einen Entwurf umwandeln oder löschen.`;
+
+            const mentions = [...new Set([...PING_MAINTAINERS, rel.author && rel.author.login].filter(Boolean)
+              .map(u => u.toLowerCase()))].map(u => `@${u}`).join(', ');
+            const body = [
+              `<!-- release-build-failed:${rel.tag_name} -->`, mentions, '',
+              `**English:** Release [${code(rel.tag_name)}](${rel.html_url}) was published, but its packages couldn't be built or uploaded. ${headline} ${state} To retry, fix the problem (move the tag to the fixed commit if the code was at fault) and publish the draft again; that starts a new build.`,
+              '',
+              `**Deutsch:** Release [${code(rel.tag_name)}](${rel.html_url}) wurde veröffentlicht, aber seine Pakete konnten nicht gebaut oder hochgeladen werden. ${stateDe} Zum erneuten Versuch das Problem beheben (bei einem Code-Fehler den Tag auf den korrigierten Commit verschieben) und den Entwurf erneut veröffentlichen; das startet einen neuen Build.`,
+              '', '## Why it failed', '', ...details, `Build run: ${runUrl}`,
+            ].join('\n').slice(0, 65000);
+
+            await core.summary.addRaw([`### ${takenDown ? '⬇️ Release taken down' : '❌ Release could not be taken down'}: ${code(rel.tag_name)}`,
+              '', headline, '', ...details].join('\n')).write();
+
+            try {
+              try {
+                await github.rest.issues.createLabel({ owner, repo, name: LABEL, color: 'b60205',
+                  description: 'A published release could not be built or uploaded and was taken down' });
+              } catch { /* already exists */ }
+              // One issue per tag: a second failure of the same release is added as a comment.
+              const open = await github.paginate(github.rest.issues.listForRepo,
+                { owner, repo, state: 'open', labels: LABEL, per_page: 100 });
+              const existing = open.find(i => !i.pull_request && (i.body || '').includes(`<!-- release-build-failed:${rel.tag_name} -->`));
+              if (existing) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body });
+                core.info(`Commented on #${existing.number}`);
+              } else {
+                const title = takenDown ? `Release ${rel.tag_name} taken down: build or upload failed`
+                  : `Release ${rel.tag_name} failed to build and could NOT be taken down`;
+                const issue = await github.rest.issues.create({ owner, repo, title, body, labels: [LABEL] });
+                core.info(`Opened issue #${issue.data.number}`);
+              }
+            } catch (e) { core.warning(`Couldn't open the issue: ${e.message}`); }
+
+            if (!takenDown) core.setFailed(`Release ${rel.tag_name} failed to build and couldn't be taken down.`);
