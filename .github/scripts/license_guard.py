@@ -19,6 +19,7 @@ import io
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 from collections import Counter
@@ -129,6 +130,22 @@ CAR_MAGIC = b"BOMStore"
 CAR_EXT = (".car",)
 # The icon stack's name, not followed by a letter (so "oclpx" doesn't count)
 CAR_UPSTREAM_NAME_RE = re.compile(rb"(?<![A-Za-z0-9])oclp(?![A-Za-z])[\w./-]{0,24}", re.IGNORECASE)
+# The images inside a catalog are read too (needs the lzfse package), so a catalog built from Dortania's
+# artwork under another name is found: bitmaps (ARGB, LZVN/LZFSE) go through the normal image checks,
+# and vector layers (SVG) are compared with the SHA-256 of the layers in Dortania's Liquid Glass icon,
+# which are byte-identical in all three of their catalogs. Bitmaps in Apple's undocumented "deepmap"
+# formats can't be decoded; Dortania's catalogs also hold each icon as a plain LZVN/LZFSE bitmap.
+KNOWN_CAR_SVG = {
+    "b23ef161c03d3308669a20c44e813d4c283cd65fcd760e76d32c5a093d5bde5c":
+        "Dortania's Liquid Glass app icon (layer \"layer1new.svg\")",
+    "79115ce19c547193bbafdefc1d203d24739ab500df040c9bf81325362de4cff0":
+        "Dortania's Liquid Glass app icon (layer \"layer2new.svg\")",
+    "a6bc2e1b5af4d7bd89c82a6d2a96c2c2344125da231db644d2688af89d261f96":
+        "Dortania's Liquid Glass app icon (layer \"white circle.svg\")",
+}
+CAR_MAX_IMAGES = 64              # renditions read per catalog
+CAR_MAX_PIXELS = 4096 * 4096     # per bitmap
+CAR_MAX_SVG = 2_000_000          # bytes per vector layer
 # Hamming distance (of 256 bits). Measured on this repo: copies 0-17, icons that embed
 # the logo 39-51, unrelated icons 59+.
 ART_COPY_MAX = 30      # -> violation
@@ -415,6 +432,152 @@ def emb_scores(data, templates):
     return best
 
 
+def _car_bom(data):
+    """Block table and named blocks of a BOMStore file (big-endian)."""
+    def u32(off):
+        if off < 0 or off + 4 > len(data):
+            raise ValueError("BOM structure points outside the file")
+        return struct.unpack_from(">I", data, off)[0]
+    idx_off, vars_off = u32(16), u32(24)
+    count = u32(idx_off)
+    if count > len(data) // 8:
+        raise ValueError("BOM block table too large")
+    blocks = [(u32(idx_off + 4 + 8 * i), u32(idx_off + 8 + 8 * i)) for i in range(count)]
+    named, p = {}, vars_off + 4
+    for _ in range(min(u32(vars_off), 64)):
+        idx = u32(p)
+        ln = data[p + 4] if p + 4 < len(data) else 0
+        named[data[p + 5:p + 5 + ln].decode("ascii", "replace")] = idx
+        p += 5 + ln
+    return blocks, named
+
+
+def _car_block(data, blocks, i):
+    if i >= len(blocks):
+        raise ValueError("BOM block index out of range")
+    addr, ln = blocks[i]
+    if addr + ln > len(data):
+        raise ValueError("BOM block outside the file")
+    return data[addr:addr + ln]
+
+
+def _car_rendition_blocks(data, blocks, tree):
+    """Value blocks of the RENDITIONS tree, at most CAR_MAX_IMAGES * 4."""
+    t = _car_block(data, blocks, tree)
+    if t[:4] != b"tree" or len(t) < 12:
+        raise ValueError("RENDITIONS is not a BOM tree")
+    out, todo, seen = [], [struct.unpack_from(">I", t, 8)[0]], set()
+    while todo and len(out) < CAR_MAX_IMAGES * 4:
+        i = todo.pop()
+        if i in seen or i == 0:
+            continue
+        seen.add(i)
+        b = _car_block(data, blocks, i)
+        if len(b) < 12:
+            raise ValueError("BOM tree node too short")
+        leaf, cnt, fwd, _ = struct.unpack_from(">HHII", b, 0)
+        if 12 + 8 * cnt > len(b):
+            raise ValueError("BOM tree node too short")
+        values = [struct.unpack_from(">I", b, 12 + 8 * k)[0] for k in range(cnt)]
+        if leaf:
+            out.extend(values)
+            todo.append(fwd)
+        else:
+            todo.extend(reversed(values))
+    return out
+
+
+def _car_lzvn(raw, out_len):
+    import lzfse
+    # liblzfse decodes LZVN only inside a block: wrap the raw stream in a "bvxn" block
+    return lzfse.decompress(b"bvxn" + struct.pack("<II", out_len, len(raw)) + raw + b"bvx$")
+
+
+def _car_lzfse(raw, max_len):
+    import lzfse
+    # Every LZFSE/LZVN block header starts with its decoded size: refuse oversized output up front
+    if raw[:4] in (b"bvx1", b"bvx2", b"bvxn", b"bvx-") and struct.unpack_from("<I", raw, 4)[0] > max_len:
+        raise ValueError("compressed image larger than its stated size")
+    out = lzfse.decompress(raw)
+    if len(out) > max_len:
+        raise ValueError("compressed image larger than its stated size")
+    return out
+
+
+def _car_bitmap(body, w, h):
+    """An ARGB rendition (CELM data, single or in row chunks) as PNG bytes, or None."""
+    from PIL import Image
+    if body[:4] != b"MLEC" or len(body) < 16 or not 0 < w * h <= CAR_MAX_PIXELS:
+        return None
+    flags, comp, n = struct.unpack_from("<III", body, 4)
+    if comp not in (3, 4):          # 3 LZVN, 4 LZFSE; others (deepmap, palette, ...) aren't read
+        return None
+    if flags == 0:
+        chunks, p = [(h, body[16:16 + n])], 16 + n
+    else:
+        chunks, p = [], 16
+        for _ in range(min(n, h)):
+            if body[p:p + 4] != b"KCBC" or p + 20 > len(body):
+                return None
+            rows, ln = struct.unpack_from("<II", body, p + 12)
+            chunks.append((rows, body[p + 20:p + 20 + ln]))
+            p += 20 + ln
+    # Rows can be padded (a 166 px wide image has 672 bytes per row), so the row width is
+    # taken from the decoded size; only the first w * 4 bytes of each row are pixels.
+    pix, max_row = b"", w * 4 + 64
+    for rows, d in chunks:
+        if not 0 < rows <= h:
+            return None
+        if comp == 4:
+            out = _car_lzfse(d, rows * max_row)
+        else:  # LZVN needs the decoded size up front: try the row paddings in use
+            import lzfse
+            for stride in dict.fromkeys(-(-w * 4 // a) * a for a in (4, 16, 32, 64)):
+                try:
+                    out = _car_lzvn(d, rows * stride)
+                    break
+                except (lzfse.error, MemoryError):  # liblzfse reports a size mismatch as MemoryError
+                    out = b""
+        stride, rest = divmod(len(out), rows)
+        if rest or not w * 4 <= stride <= max_row:
+            return None
+        pix += b"".join(out[y * stride:y * stride + w * 4] for y in range(rows))
+    if not w * 4 <= len(pix) <= w * h * 4:
+        return None
+    im = Image.frombuffer("RGBA", (w, len(pix) // (w * 4)), pix, "raw", "BGRa", 0, 1)
+    out = io.BytesIO()
+    im.save(out, "PNG")
+    return out.getvalue()
+
+
+def car_images(data):
+    """Images in a compiled asset catalog: [("png" | "svg", rendition name, bytes)]."""
+    blocks, named = _car_bom(data)
+    if "RENDITIONS" not in named:
+        raise ValueError("no RENDITIONS tree")
+    found = []
+    for vblk in _car_rendition_blocks(data, blocks, named["RENDITIONS"]):
+        r = _car_block(data, blocks, vblk)
+        if r[:4] != b"ISTC" or len(r) < 184:
+            continue
+        w, h = struct.unpack_from("<II", r, 12)
+        pixfmt = r[24:28][::-1]
+        name = r[40:168].split(b"\0", 1)[0].decode("utf-8", "replace")
+        tlv_len, payload_len = struct.unpack_from("<I", r, 168)[0], struct.unpack_from("<I", r, 180)[0]
+        body = r[184 + tlv_len:184 + tlv_len + payload_len]
+        if pixfmt == b"ARGB":
+            png = _car_bitmap(body, w, h)
+            if png:
+                found.append(("png", name, png))
+        elif pixfmt == b"SVG " and body[:4] == b"DWAR" and len(body) >= 12:
+            raw = body[12:12 + struct.unpack_from("<I", body, 8)[0]]
+            svg = _car_lzfse(raw, CAR_MAX_SVG) if raw[:3] == b"bvx" else raw
+            found.append(("svg", name, svg))
+        if len(found) >= CAR_MAX_IMAGES:
+            break
+    return found
+
+
 def embedded_images(data, limit=20):
     """PNG and JPEG images stored inside a design/source file (previews, placed images)."""
     found = []
@@ -695,10 +858,37 @@ def scan_artwork(head, add):
                     [f"  Parts of this image look like {art['holder']}'s artwork {score}.",
                      "  Check by hand; if it shows the artwork, replace it."])
 
-    def check_asset_catalog(path, data):
-        known = KNOWN_CAR.get(hashlib.sha256(data).hexdigest())
-        if known:
-            name, source = known
+    def check_image(path, sha, data, where=""):
+        """Known artwork, embedded artwork and drive icons in one image. False if it can't be decoded."""
+        try:
+            h = dhash256(data, (128, 128, 128))
+        except Exception:
+            return False
+        copied = False
+        for key, hashes in known.items():
+            d = min(bin(h ^ x).count("1") for x in hashes)
+            art = KNOWN_ART[key]
+            if d <= ART_COPY_MAX:
+                copied = True
+                add("violation", path, f"Copyrighted artwork: {art['name']}{where}",
+                    [f"  Matches {art['holder']}'s artwork (distance {d}/256).",
+                     "  Replace it with your own artwork."])
+            elif d <= ART_DERIVED_MAX:
+                add("warning", path, f"Probably contains {art['name']}{where}",
+                    [f"  Similar to {art['holder']}'s artwork (distance {d}/256).",
+                     "  Check by hand; if it embeds the artwork, replace it."])
+        if not copied:
+            check_embedded(path, sha, data, where)
+        check_drive_icons(path, sha, data, where)
+        return True
+
+    have_lzfse = None
+
+    def check_asset_catalog(path, sha, data):
+        nonlocal have_lzfse
+        known_car = KNOWN_CAR.get(hashlib.sha256(data).hexdigest())
+        if known_car:
+            name, source = known_car
             add("violation", path, f"Copyrighted artwork: {name} (compiled asset catalog)",
                 [f"  This file is Dortania's own Assets.car from {source}.",
                  "  Rebuild Assets.car from BridgePatcher's own icon (Icon Composer / actool)."])
@@ -711,6 +901,33 @@ def scan_artwork(head, add):
                 [f"  Names compiled into this catalog: {', '.join(names[:5])}",
                  "  Dortania's Liquid Glass icon is named \"oclp\"; a catalog that carries the name was built",
                  "  from their icon. Rebuild Assets.car from BridgePatcher's own icon (Icon Composer / actool)."])
+        # The images inside, under whatever name: bitmaps go through the normal image checks,
+        # vector layers (SVG) are compared with the layers of Dortania's icon.
+        if have_lzfse is None:
+            try:
+                import lzfse  # noqa: F401
+                have_lzfse = True
+            except ImportError:
+                have_lzfse = False
+                add("warning", "-", "Asset catalog image check skipped: lzfse is not installed")
+        if not have_lzfse:
+            return
+        try:
+            contents = car_images(data)
+        except Exception as exc:
+            add("warning", path, "Asset catalog could not be read",
+                [f"  {type(exc).__name__}: {exc}", "  Its images were not checked for Dortania's artwork."])
+            return
+        for i, (kind, name, inner) in enumerate(contents):
+            where = f" (image \"{name[:60]}\" inside this asset catalog)"
+            if kind == "svg":
+                layer = KNOWN_CAR_SVG.get(hashlib.sha256(inner).hexdigest())
+                if layer:
+                    add("violation", path, f"Copyrighted artwork: {layer}{where}",
+                        ["  This vector layer is a file from Dortania's Liquid Glass app icon.",
+                         "  Rebuild Assets.car from BridgePatcher's own icon (Icon Composer / actool)."])
+                continue
+            check_image(path, f"{sha}#car{i}", inner, where)
 
     rows = git("ls-tree", "-r", "-l", head).splitlines()
     ocr_on = tesseract_available()
@@ -744,30 +961,12 @@ def scan_artwork(head, add):
             continue
         low = path.lower()
         if low.endswith(CAR_EXT) or int(size) in KNOWN_CAR_SIZES:
-            check_asset_catalog(path, subprocess.run(["git", "cat-file", "blob", sha],
-                                                     capture_output=True, check=True).stdout)
+            check_asset_catalog(path, sha, subprocess.run(["git", "cat-file", "blob", sha],
+                                                          capture_output=True, check=True).stdout)
         if low.endswith(IMAGE_EXT):
             data = subprocess.run(["git", "cat-file", "blob", sha], capture_output=True, check=True).stdout
-            try:
-                h = dhash256(data, (128, 128, 128))
-            except Exception:
+            if not check_image(path, sha, data):
                 continue  # not a decodable image
-            copied = False
-            for key, hashes in known.items():
-                d = min(bin(h ^ x).count("1") for x in hashes)
-                art = KNOWN_ART[key]
-                if d <= ART_COPY_MAX:
-                    copied = True
-                    add("violation", path, f"Copyrighted artwork: {art['name']}",
-                        [f"  Matches {art['holder']}'s artwork (distance {d}/256).",
-                         "  Replace it with your own artwork."])
-                elif d <= ART_DERIVED_MAX:
-                    add("warning", path, f"Probably contains {art['name']}",
-                        [f"  Similar to {art['holder']}'s artwork (distance {d}/256).",
-                         "  Check by hand; if it embeds the artwork, replace it."])
-            if not copied:
-                check_embedded(path, sha, data)
-            check_drive_icons(path, sha, data)
             if ocr_on:
                 names = find_old_name_in_image(cache.get(f"ocr{OCR_VERSION}:{sha}", [[], []]))
                 if names:
