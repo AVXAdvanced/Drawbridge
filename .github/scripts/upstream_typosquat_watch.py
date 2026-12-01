@@ -632,6 +632,8 @@ def scan_other_sites(previous, copycats):
             continue
         st, _, page = ts.fetch(f"https://{host}/")
         online = bool(st and st < 400) or bool(page)
+        if not st:
+            ts.confirm_down(host)
         if also.get(host):
             what = what.rstrip() + ("" if what.rstrip().endswith((".", "!", "?")) else ".")
             what += " The same article is also on: " + ", ".join(also[host]) + "."

@@ -7,6 +7,7 @@ import concurrent.futures as cf
 import datetime
 import email.utils
 import html
+import http.client
 import io
 import itertools
 import json
@@ -199,8 +200,10 @@ def resolve(host):
 
 # With SITE_BLOCK_FALLBACK=true (the Windows job of the watch workflows), a website that blocks the
 # runner stops the scan before anything is filed, so the workflow's Linux fallback job runs it instead
-# (a block would otherwise look like a site that's down). The fallback itself has nowhere else to go,
-# so there a block is handled like any other error status.
+# (a block would otherwise look like a site that's down). The same goes for a site that doesn't answer
+# at all (timeout, connection reset or refused: an IP block can look like that) once the scan is about
+# to call it down (see confirm_down()). The fallback itself has nowhere else to go, so there a block is
+# handled like any other error status, and no answer counts as down.
 SITE_BLOCK_FALLBACK = os.environ.get("SITE_BLOCK_FALLBACK", "false").lower() == "true"
 # Bot challenges and firewall block pages of the big CDNs (Cloudflare, Akamai, Sucuri, Imperva)
 BLOCK_PAGE = re.compile(
@@ -213,6 +216,28 @@ class SiteBlocked(BaseException):
     "except Exception" error handling doesn't swallow it and file the site as down."""
 
 
+# host -> what went wrong when its last fetch() got no answer although its name resolved (None: it
+# answered, or its name doesn't resolve, which no IP block can cause)
+NO_ANSWER = {}
+
+
+def no_answer(host, err):
+    """Note why fetch() got no answer from host (err: the exception, or URLError's reason)."""
+    network = isinstance(err, (OSError, http.client.HTTPException)) and not isinstance(err, socket.gaierror)
+    NO_ANSWER[host] = f"{type(err).__name__}: {err}"[:120] if network else None
+
+
+def confirm_down(host):
+    """Call before reporting host as down because fetch() got no answer. With SITE_BLOCK_FALLBACK,
+    raises SiteBlocked when the host's name resolved but it didn't answer, so the Linux fallback
+    checks it instead of a possibly blocked Windows runner."""
+    why = NO_ANSWER.get(host.lower())
+    if SITE_BLOCK_FALLBACK and why:
+        print(f"::warning::{host} doesn't answer this runner ({why}); stopping so the Linux fallback checks "
+              f"whether it's really down", flush=True)
+        raise SiteBlocked(host)
+
+
 def blocked(status, headers, body):
     """Whether an error response is a bot challenge or block page rather than the site's own answer."""
     return status == 429 or (status in (403, 503) and (
@@ -222,15 +247,20 @@ def blocked(status, headers, body):
 def fetch(url, limit=2_000_000, error_body=False):
     """GET a page without running anything. Returns (status, final_url, html).
     With error_body, the page sent along with an error status (e.g. a 404 page) is returned too.
-    Raises SiteBlocked when the site blocks the runner and SITE_BLOCK_FALLBACK is on."""
+    Raises SiteBlocked when the site blocks the runner and SITE_BLOCK_FALLBACK is on.
+    With no answer, NO_ANSWER notes why (see confirm_down())."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    NO_ANSWER.pop(host, None)
     for ctx in (ssl.create_default_context(), ssl._create_unverified_context()):
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
         try:
             with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
                 ctype = r.headers.get("Content-Type", "")
                 body = r.read(limit) if ("html" in ctype or "text" in ctype) else b""
+                NO_ANSWER.pop(host, None)  # answered on the retry without certificate verification
                 return r.status, r.geturl(), body.decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
+            NO_ANSWER.pop(host, None)
             body = ""
             if error_body or SITE_BLOCK_FALLBACK:
                 try:
@@ -245,10 +275,12 @@ def fetch(url, limit=2_000_000, error_body=False):
                 raise SiteBlocked(url)
             return e.code, e.geturl() or url, body if error_body else ""
         except urllib.error.URLError as e:
+            no_answer(host, e.reason)
             if isinstance(e.reason, ssl.SSLError):
                 continue  # retry once without certificate verification
             break
-        except Exception:
+        except Exception as e:  # e.g. a timeout or reset while reading the page
+            no_answer(host, e)
             break
     return None, url, ""
 
@@ -471,6 +503,7 @@ def watched_state(host, status, page):
     claims "not found", by status or by content, e.g. a custom 404.html deployed to the account:
     the site is set up and can switch content at any moment. live: anything else."""
     if not status:
+        confirm_down(host)
         return "down"
     if status >= 400:
         if not page.strip() or STOCK_PAGES_ERROR.search(page):
