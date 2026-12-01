@@ -198,12 +198,13 @@ def resolve(host):
         return []
 
 
-# With SITE_BLOCK_FALLBACK=true (the Windows job of the watch workflows), a website that blocks the
-# runner stops the scan before anything is filed, so the workflow's Linux fallback job runs it instead
-# (a block would otherwise look like a site that's down). The same goes for a site that doesn't answer
-# at all (timeout, connection reset or refused: an IP block can look like that) once the scan is about
-# to call it down (see confirm_down()). The fallback itself has nowhere else to go, so there a block is
-# handled like any other error status, and no answer counts as down.
+# With SITE_BLOCK_FALLBACK=true (the Windows job of the watch workflows), a site that blocks the runner
+# (bot challenge or CDN block page, HTTP 429) or doesn't answer it at all (timeout, connection reset or
+# refused: an IP block can look like that) stops the scan when it's about to be reported as down (see
+# confirm_down()), before anything is filed, so the workflow's Linux fallback job checks it instead.
+# Lookalike candidates that block the runner are only left out, as before: thousands are checked, and
+# some always block GitHub's runners (Linux ones too), so stopping for them would hand nearly every run
+# to Linux. The fallback itself has nowhere else to go, so there a blocked or silent site counts as down.
 SITE_BLOCK_FALLBACK = os.environ.get("SITE_BLOCK_FALLBACK", "false").lower() == "true"
 # Bot challenges and firewall block pages of the big CDNs (Cloudflare, Akamai, Sucuri, Imperva)
 BLOCK_PAGE = re.compile(
@@ -212,12 +213,13 @@ BLOCK_PAGE = re.compile(
 
 
 class SiteBlocked(BaseException):
-    """A website blocked the runner (SITE_BLOCK_FALLBACK). BaseException, so the scan's own
-    "except Exception" error handling doesn't swallow it and file the site as down."""
+    """A site that's about to be reported as down blocks the runner (SITE_BLOCK_FALLBACK). BaseException,
+    so the scan's own "except Exception" error handling doesn't swallow it and file the site as down."""
 
 
-# host -> what went wrong when its last fetch() got no answer although its name resolved (None: it
-# answered, or its name doesn't resolve, which no IP block can cause)
+# host -> why its last fetch() didn't get the site's own answer: a block page or 429 from that same
+# host, or no answer although its name resolved (a name that doesn't resolve isn't noted: no IP block
+# can cause that)
 NO_ANSWER = {}
 
 
@@ -228,14 +230,13 @@ def no_answer(host, err):
 
 
 def confirm_down(host):
-    """Call before reporting host as down because fetch() got no answer. With SITE_BLOCK_FALLBACK,
-    raises SiteBlocked when the host's name resolved but it didn't answer, so the Linux fallback
-    checks it instead of a possibly blocked Windows runner."""
+    """Call before reporting host as down. With SITE_BLOCK_FALLBACK, raises SiteBlocked when its last
+    fetch() was blocked or got no answer (NO_ANSWER), so the Linux fallback checks it instead."""
     why = NO_ANSWER.get(host.lower())
     if SITE_BLOCK_FALLBACK and why:
-        print(f"::warning::{host} doesn't answer this runner ({why}); stopping so the Linux fallback checks "
-              f"whether it's really down", flush=True)
-        raise SiteBlocked(host)
+        print(f"::notice::{host} looks down from this runner, but it may be blocking it ({why}); stopping so "
+              f"the Linux fallback job checks it", flush=True)
+        raise SiteBlocked(f"{host} ({why})")
 
 
 def blocked(status, headers, body):
@@ -247,8 +248,7 @@ def blocked(status, headers, body):
 def fetch(url, limit=2_000_000, error_body=False):
     """GET a page without running anything. Returns (status, final_url, html).
     With error_body, the page sent along with an error status (e.g. a 404 page) is returned too.
-    Raises SiteBlocked when the site blocks the runner and SITE_BLOCK_FALLBACK is on.
-    With no answer, NO_ANSWER notes why (see confirm_down())."""
+    A block page or no answer is noted in NO_ANSWER (see confirm_down())."""
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
     NO_ANSWER.pop(host, None)
     for ctx in (ssl.create_default_context(), ssl._create_unverified_context()):
@@ -262,6 +262,7 @@ def fetch(url, limit=2_000_000, error_body=False):
         except urllib.error.HTTPError as e:
             NO_ANSWER.pop(host, None)
             body = ""
+            final = e.geturl() or url
             if error_body or SITE_BLOCK_FALLBACK:
                 try:
                     ctype = e.headers.get("Content-Type", "")
@@ -269,11 +270,11 @@ def fetch(url, limit=2_000_000, error_body=False):
                     body = raw.decode("utf-8", "replace")
                 except Exception:
                     pass
-            if SITE_BLOCK_FALLBACK and blocked(e.code, e.headers, body):
-                print(f"::warning::{url} blocks this runner (HTTP {e.code}); stopping so the Linux fallback runs the scan",
-                      flush=True)
-                raise SiteBlocked(url)
-            return e.code, e.geturl() or url, body if error_body else ""
+            # Only a block by the site itself: one after a redirect elsewhere (e.g. a gitlab.io name
+            # that doesn't exist, sent on to gitlab.com's sign-in page) is another site's answer
+            if blocked(e.code, e.headers, body) and (urllib.parse.urlsplit(final).hostname or "").lower() == host:
+                NO_ANSWER[host] = f"HTTP {e.code} block page"
+            return e.code, final, body if error_body else ""
         except urllib.error.URLError as e:
             no_answer(host, e.reason)
             if isinstance(e.reason, ssl.SSLError):
@@ -507,10 +508,12 @@ def watched_state(host, status, page):
         return "down"
     if status >= 400:
         if not page.strip() or STOCK_PAGES_ERROR.search(page):
+            confirm_down(host)
             return "down"
         if not host.endswith(".github.io"):
             low = fold(page)
             if not (any(m in low for m in MARKERS) or OCLP_NAMES.search(low) or DOWNLOAD_EXT.search(page)):
+                confirm_down(host)
                 return "down"  # an ordinary error page of some web host
         return "fake404"
     title = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
@@ -1369,4 +1372,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SiteBlocked as e:
+        summary(f"\nStopped: {e} may be blocking this runner. The Linux fallback job runs the scan instead.")
+        raise SystemExit(3) from None
