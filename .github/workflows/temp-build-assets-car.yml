@@ -1,0 +1,54 @@
+# TEMPORARY - only for PR #915, removed again before merge.
+# Compiles payloads/Resources/AppIcons/OC-Patcher.png into Assets.car with actool
+# and uploads it as an artifact. It does not commit anything.
+name: Build Assets.car (temporary)
+
+on:
+  push:
+    branches:
+      - feature/liquid-glass-icons
+    paths:
+      - .github/workflows/temp-build-assets-car.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create icon set
+        run: |
+          set -euo pipefail
+          set_dir="build/BridgePatcher.xcassets/AppIcon.appiconset"
+          mkdir -p "$set_dir"
+          echo '{"info":{"author":"xcode","version":1}}' > build/BridgePatcher.xcassets/Contents.json
+          entries=""
+          for pt in 16 32 128 256 512; do
+            for scale in 1 2; do
+              px=$((pt * scale))
+              if [ "$scale" -eq 2 ]; then name="icon_${pt}x${pt}@2x.png"; else name="icon_${pt}x${pt}.png"; fi
+              /usr/bin/sips -z "$px" "$px" payloads/Resources/AppIcons/OC-Patcher.png --out "$set_dir/$name" > /dev/null
+              entries="${entries}{\"filename\":\"${name}\",\"idiom\":\"mac\",\"scale\":\"${scale}x\",\"size\":\"${pt}x${pt}\"},"
+            done
+          done
+          echo "{\"images\":[${entries%,}],\"info\":{\"author\":\"xcode\",\"version\":1}}" > "$set_dir/Contents.json"
+
+      - name: Compile Assets.car
+        run: |
+          set -euo pipefail
+          mkdir -p build/out
+          /usr/bin/xcrun actool build/BridgePatcher.xcassets --compile build/out \
+            --app-icon AppIcon --platform macosx --minimum-deployment-target 10.13 \
+            --output-partial-info-plist build/out/partial.plist
+          ls -la build/out
+          /usr/bin/xcrun assetutil --info build/out/Assets.car | head -40
+          /usr/bin/shasum -a 256 build/out/Assets.car
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Assets-car
+          path: build/out/Assets.car
+          if-no-files-found: error
