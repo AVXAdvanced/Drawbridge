@@ -7,8 +7,11 @@ Impact: a malicious program running as the logged-in user, without knowing the a
 
 - new Liquid Glass icons: the app icon (light and dark), Build, Settings, Support and Installer are redrawn as translucent glass, with the same motifs and colours as before (#915)
 - replaces the macOS 26 app icon catalog (`Assets.car`), which still contained Dortania's Liquid Glass app icon, with one built from BridgePatcher's own icon (#915)
-- project: a release whose build or package upload fails is now turned back into a draft automatically, instead of staying up as "Latest" without its packages. The previous release becomes "Latest" again, and an issue lists the failed steps
-- project: the lookalike-site watches now run on Windows runners, with a Linux fallback, so a lookalike site that blocks one runner is checked from the other instead of being reported as down (#912, #913)
+
+Inside the repository:
+- fixes a vulnerability where an attacker could block the Linux runner from accessing the typosquatting site but let through on Windows, tricking GitHub Actions into thinking that the website is offline.
+Impact: an attacker may block the Linux UA but not block Windows, tricking GitHub Actions into thinking that certain typosquatting sites don't exist. This vulnerability is fixed by running the typosquatting actions on a Windows runner, and fall back to Linux if blocked.
+
 ## 4.0.0.2000004.9 - 4.0.0 alpha 20.4.9
 This update fixes a missing dependency called pyobjc-framework-PubSub
 
