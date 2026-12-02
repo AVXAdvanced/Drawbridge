@@ -1,4 +1,7 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000005.1 - 4.0.0 alpha 20.5.1
+This release changes the Checking for root patches animation to fix the bug where suddenly it changes the text to show that there are/aren't root patches available. Now the animation looks like this:
+
 ## 4.0.0.2000005 - 4.0.0 alpha 20.5
 This release:
 - fixes a vulnerability where installing OpenCore let other programs running as the logged-in user run their own code as root, or copy files only root can read onto the EFI partition (#914). After mounting the EFI partition, BridgePatcher ran every following step as root, including copying OpenCore from the build folder and running the `disklabel` tool from the app's payloads, although the user can change both. Since the Privileged Helper Tool doesn't ask for a password, any program running as that user could use this. Now only mounting the EFI partition runs as root, as in Dortania's original code, and everything else runs as the user. Root is only used as a fallback for an EFI partition the user can't write to. Then symbolic links, hard links and special files in the build folder are refused, and `disklabel` never runs as root.
