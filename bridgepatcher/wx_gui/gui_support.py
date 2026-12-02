@@ -441,6 +441,43 @@ def end_window_modal(dialog: wx.Dialog) -> None:
         logging.exception("Stack Trace:")
 
 
+def animate_height(window: wx.Window, target_height: int, reveal: list | None = None, duration: int = 300, steps: int = 18) -> None:
+    """
+    Resize a window to 'target_height' over 'duration' milliseconds instead of in one jump
+
+    Controls passed in 'reveal' should be hidden by the caller. They are shown top to
+    bottom while the window grows, so new content appears gradually rather than all at
+    once. The width is kept as is.
+    """
+    reveal = sorted(reveal or [], key=lambda control: control.GetPosition().y)
+    start_width, start_height = window.GetSize()
+
+    first_y = reveal[0].GetPosition().y if reveal else 0
+    span    = max(target_height - first_y, 1)
+
+    def _step(step: int) -> None:
+        # The user may dismiss the window while it is still animating.
+        if not window or window.IsBeingDeleted():
+            return
+
+        progress = step / steps
+        eased    = 1 - (1 - progress) ** 3
+        window.SetSize((start_width, round(start_height + (target_height - start_height) * eased)))
+
+        while reveal and (reveal[0].GetPosition().y - first_y) / span <= progress:
+            reveal.pop(0).Show()
+
+        if step < steps:
+            wx.CallLater(max(duration // steps, 1), _step, step + 1)
+            return
+
+        for control in reveal:
+            control.Show()
+        window.Refresh()
+
+    _step(1)
+
+
 class CheckProperties:
 
     def __init__(self, global_constants: constants.Constants) -> None:

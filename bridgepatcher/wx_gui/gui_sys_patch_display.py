@@ -141,6 +141,10 @@ class SysPatchDisplayFrame(wx.Frame):
         progress_bar.Hide()
         progress_bar_animation.stop_pulse()
 
+        # Everything created from here on is the detection result. It is revealed together
+        # with the resize at the end, instead of snapping into place in one jump.
+        loading_controls: list = list(frame.GetChildren())
+
         # What this run will install, and what it leaves out.
         #
         # 'device_properties' only carries the patchsets that survived detection, so one
@@ -379,8 +383,11 @@ class SysPatchDisplayFrame(wx.Frame):
         if can_unpatch is False:
             revert_button.Disable()
 
-        # Set frame size
-        frame.SetSize((-1, return_button.GetPosition().y + return_button.GetSize().height + 15))
+        # Set frame size, growing the sheet gradually from the "Fetching patches" layout
+        result_controls: list = [control for control in frame.GetChildren() if control not in loading_controls and control.IsShown()]
+        for control in result_controls:
+            control.Hide()
+        gui_support.animate_height(frame, return_button.GetPosition().y + return_button.GetSize().height + 15, reveal=result_controls)
         # Deliberately no second ShowWindowModal(): this dialog was already shown as a sheet
         # further up, before the patch detection thread ran. On macOS every ShowWindowModal()
         # call begins another NSWindow sheet session on the parent, and tearing the dialog
