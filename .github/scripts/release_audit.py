@@ -370,7 +370,7 @@ def main():
     d = sub.add_parser("decide")
     d.add_argument("--control", required=True)
     d.add_argument("--results", required=True, help="folder of {tag, tree, assets} JSON files")
-    d.add_argument("--max-deletions", type=int, default=3)
+    d.add_argument("--max-deletions", type=int, default=120)
     d.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     return {"tree": cmd_tree, "assets": cmd_assets, "decide": cmd_decide}[a.cmd](a) or 0

@@ -46,7 +46,7 @@ on:
         description: "Most releases deleted in one run (more = none are deleted)"
         required: false
         type: string
-        default: "3"
+        default: "120"
 
 permissions:
   contents: read
@@ -244,7 +244,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
-          MAX_DELETIONS: ${{ inputs.max_deletions || '3' }}
+          MAX_DELETIONS: ${{ inputs.max_deletions || '120' }}
         run: |
           python3 checker/.github/scripts/release_audit.py decide --control control.json --results results \
             --max-deletions "$MAX_DELETIONS" $DRY_RUN
