@@ -51,6 +51,8 @@ CLAMAV_IMAGE = "clamav/clamav:stable"
 SOFT_SIGNATURES = re.compile(r"^(Heuristics|PUA)\.")
 ISSUE_LABEL = "release-removed"
 MAX_DETAILS = 25
+MAX_LINES_PER_VIOLATION = 6
+DETAIL_INDENT = "    "  # marks a line that belongs to the finding above it
 
 
 def run(cmd, cwd=None, env=None, timeout=3600):
@@ -119,8 +121,9 @@ def check_license_guard(checker, target, upstream):
         copy_from_checker(checker, target, rel)
     with tempfile.TemporaryDirectory() as tmp:
         out, report = os.path.join(tmp, "out"), os.path.join(tmp, "report.md")
+        found = os.path.join(tmp, "violations.json")
         env = {"GITHUB_OUTPUT": out, "REPORT_PATH": report, "GITHUB_STEP_SUMMARY": os.path.join(tmp, "summary"),
-               "ART_CACHE": os.environ.get("ART_CACHE", os.path.join(tmp, "art.json"))}
+               "BLAME_LIST": found, "ART_CACHE": os.environ.get("ART_CACHE", os.path.join(tmp, "art.json"))}
         rc, stdout, err = run([sys.executable, script, rng], cwd=target, env=env)
         outputs = dict(l.split("=", 1) for l in read_text(out).splitlines() if "=" in l) \
             if os.path.exists(out) else {}
@@ -128,9 +131,15 @@ def check_license_guard(checker, target, upstream):
             return result(ERROR, [f"License Guard couldn't audit this tag (exit {rc}): {tail(err or stdout, 500)}"])
         if outputs["violations"] == "0":
             return result(PASS)
-        text = read_text(report) if os.path.exists(report) else stdout
+        # Name each violation (what, where, the offending lines and how to fix it), so the issue
+        # that reports a deleted release says what is wrong instead of only "1 violation".
         details = [f"{outputs['violations']} license/attribution violation(s)"]
-        details += [l.strip() for l in text.splitlines() if l.lstrip().startswith(("- ", "* ", "### "))]
+        for v in (read_json(found) if os.path.exists(found) else []):
+            lines = [d.strip() for d in v["details"] if d.strip()]
+            details.append(v["key"])
+            details += [DETAIL_INDENT + d for d in lines[:MAX_LINES_PER_VIOLATION]]
+            if len(lines) > MAX_LINES_PER_VIOLATION:
+                details.append(DETAIL_INDENT + "…")
         return result(VIOLATION, details)
 
 
@@ -298,7 +307,9 @@ def cmd_decide(a):
         lines = []
         for c, r in bad.items():
             lines.append(f"- **{c}**")
-            lines += [f"  - `{d.replace('`', chr(39))}`" for d in r["details"]]
+            for d in r["details"]:
+                indent = "    " if d.startswith(DETAIL_INDENT) else "  "
+                lines.append(f"{indent}- `{d.strip().replace('`', chr(39))}`")
         return lines
 
     hold = len(to_delete) > a.max_deletions
