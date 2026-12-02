@@ -1,6 +1,7 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
 ## 4.0.0.2000005.1 - 4.0.0 alpha 20.5.1
 This release changes the Checking for root patches animation to fix the bug where suddenly it changes the text to show that there are/aren't root patches available. Now the animation looks like this:
+<img width="1600" height="900" alt="Bildschirmaufnahme 2026-12-02 um 21 09 21" src="https://github.com/user-attachments/assets/6bacc5bf-0feb-42b3-b44d-39d0a77eba99" />
 
 ## 4.0.0.2000005 - 4.0.0 alpha 20.5
 This release:
