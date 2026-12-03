@@ -115,6 +115,25 @@ jobs:
               `**T2 Macs affected:** ${macs(g.t2)}  \n` +
               `**Non-T2 Macs affected:** ${macs(g.non_t2)}  \n` +
               `**Scenarios:** ${arr(g.scenarios).map(esc).join('; ')}`;
+            // Which Macs each numbered finding hits; Macs with the same findings share a row
+            const order = m => String(m).split(/(\d+)/).map(p => /^\d+$/.test(p) ? p.padStart(6, '0') : p).join('');
+            const byMac = list => {
+              const rowsByKey = new Map();
+              for (const kind of ['t2', 'non_t2']) {
+                const models = [...new Set(list.flatMap(g => arr(g[kind])))].sort((a, b) => order(a) < order(b) ? -1 : 1);
+                for (const m of models) {
+                  const nums = list.map((g, i) => arr(g[kind]).includes(m) ? i + 1 : 0).filter(Boolean);
+                  const key = `${kind}|${nums.join(',')}`;
+                  if (!rowsByKey.has(key)) rowsByKey.set(key, { kind, nums, models: [] });
+                  rowsByKey.get(key).models.push(m);
+                }
+              }
+              return `| Macs | What can panic or stop them from booting |\n|---|---|\n` +
+                [...rowsByKey.values()].map(r =>
+                  `| ${r.models.length} ${r.kind === 't2' ? 'T2' : 'non-T2'}: ${r.models.map(m => `<code>${esc(m)}</code>`).join(', ')} | ` +
+                  r.nums.map(n => `${n}. ${FAILING[list[n - 1].risk]}: ${esc(String(list[n - 1].subject).split(' > ').pop())} ` +
+                                  `(${esc(list[n - 1].detail, 100)})`).join('<br>') + ` |`).join('\n');
+            };
             const rows = list => `| Risk | Where | Says | T2 Macs | Non-T2 Macs |\n|---|---|---|---|---|\n` +
               list.slice(0, MAX).map(g => `| ${FAILING[g.risk] || 'misread setting'} | <code>${esc(g.subject)}</code> | <code>${esc(g.detail)}</code> | ` +
                                           `${arr(g.t2).length} | ${arr(g.non_t2).length} |`).join('\n') +
@@ -162,10 +181,12 @@ jobs:
             let body = `${MARKER}\n${headline}\n\n${intro}`;
             if (added.length) {
               body += `\n\n#### 🛑 New in this PR (${added.length})\n\n` +
+                      `**Which Macs are affected** (each number is explained below):\n\n${byMac(added.slice(0, MAX))}\n\n` +
                       added.slice(0, MAX).map((g, i) => explain(g, i + 1)).join('\n\n') +
                       (added.length > MAX ? `\n\n…and ${added.length - MAX} more - see the [workflow run](${run.html_url}).` : '');
             }
-            if (known.length) body += `\n\n<details><summary>⚠️ Already on <code>main</code> (${known.length})</summary>\n\n${rows(known)}\n</details>`;
+            if (known.length) body += `\n\n<details${added.length ? '' : ' open'}><summary>⚠️ Already on <code>main</code> (${known.length})</summary>\n\n${rows(known)}\n\n` +
+                                      `**Which Macs are affected** (numbers are the rows above):\n\n${byMac(known.slice(0, MAX))}\n</details>`;
             if (fixed.length) body += `\n\n<details><summary>🎉 Fixed by this PR - ${fixed.length} problem(s) that are on <code>main</code></summary>\n\n${rows(fixed)}\n</details>`;
             if (otherNew.length && !fatal) {
               body += `\n\n<details><summary>${otherNew.length} other new finding(s): OpenCore misreads a setting, macOS still boots</summary>\n\n${rows(otherNew)}\n</details>`;

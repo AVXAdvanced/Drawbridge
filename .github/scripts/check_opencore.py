@@ -600,6 +600,11 @@ def run_validate(root: Path, configs: Path) -> dict:
     return result
 
 
+def model_order(model: str) -> list:
+    """Sort key: MacBookPro4,1 before MacBookPro10,1."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", model)]
+
+
 def group_findings(findings: list) -> list:
     """One entry per distinct bug, with every Mac and scenario it shows up on."""
     groups = {}
@@ -611,7 +616,8 @@ def group_findings(findings: list) -> list:
         group["t2" if f["t2"] else "non_t2"].add(f["model"])
         group["scenarios"].add(f["scenario"])
     order = {KERNEL_PANIC: 0, NO_BOOT: 1, CONFIG: 2}
-    grouped = [dict(g, t2=sorted(g["t2"]), non_t2=sorted(g["non_t2"]), scenarios=sorted(g["scenarios"]))
+    grouped = [dict(g, t2=sorted(g["t2"], key=model_order), non_t2=sorted(g["non_t2"], key=model_order),
+                    scenarios=sorted(g["scenarios"]))
                for g in groups.values()]
     grouped.sort(key=lambda g: (order[g["risk"]], -(len(g["t2"]) + len(g["non_t2"])), g["subject"]))
     return grouped
@@ -641,6 +647,23 @@ def _macs(models: list, total: int) -> str:
     return f"{len(models)}: " + ", ".join(_code(m) for m in models)
 
 
+def _by_mac(failing: list) -> list:
+    """Table lines: which Macs each numbered failing finding hits, Macs with the same findings in one row."""
+    rows = {}
+    for kind in ("t2", "non_t2"):
+        models = sorted({m for g in failing for m in g[kind]}, key=model_order)
+        for model in models:
+            numbers = tuple(n for n, g in enumerate(failing, 1) if model in g[kind])
+            rows.setdefault((kind, numbers), []).append(model)
+    lines = ["| Macs | What can panic or stop them from booting |", "|---|---|"]
+    for (kind, numbers), models in sorted(rows.items(), key=lambda r: (r[0][0], r[0][1])):
+        label = "T2" if kind == "t2" else "non-T2"
+        what = "<br>".join(f"{n}. {RISK_LABELS[failing[n - 1]['risk']]}: {_md(failing[n - 1]['subject'].split(' > ')[-1])} "
+                           f"({_md(failing[n - 1]['detail'], 100)})" for n in numbers)
+        lines.append(f"| {len(models)} {label}: {', '.join(_code(m, table=True) for m in models)} | {what} |")
+    return lines
+
+
 def write_issue(path: str, result: dict, groups: list) -> None:
     """The findings part of the tracking issue; the workflow adds the header."""
     failing = [g for g in groups if g["risk"] in FAILING_RISKS]
@@ -653,7 +676,10 @@ def write_issue(path: str, result: dict, groups: list) -> None:
         lines += ["## ❌ The check could not run", "", _code(result["fatal"]), "",
                   "Until it runs again, nothing tests the shipped OpenCore against BridgePatcher's EFI builds.", ""]
     if failing:
-        lines += [f"## ❌ {len(failing)} way(s) the EFI can panic or stop a Mac from booting", ""]
+        lines += [f"## ❌ {len(failing)} way(s) the EFI can panic or stop a Mac from booting", "",
+                  "### Which Macs are affected", "",
+                  "Each number is explained below: what OpenCore does wrong, why, and in which scenarios.", ""]
+        lines += _by_mac(failing) + [""]
         for number, g in enumerate(failing, 1):
             lines += [f"### {number}. {_md(g['subject'])} - {RISK_LABELS[g['risk']]}", "",
                       f"**{CHECK_LABELS.get(g['check'], 'Built EFI')} says:** {_code(g['detail'])}", "",
@@ -693,6 +719,9 @@ def write_summary(path: str, result: dict, groups: list) -> None:
         lines += ["", "| Risk | New | Where | Says | T2 | Non-T2 |", "|---|---|---|---|---|---|"]
         lines += [f"| {RISK_LABELS[g['risk']]} | {'new' if g['new'] else 'on base'} | {_md(g['subject'])} | "
                   f"{_code(g['detail'], table=True)} | {len(g['t2'])} | {len(g['non_t2'])} |" for g in groups[:200]]
+    if failing:
+        lines += ["", "### Which Macs are affected", "", "Numbers count the panic and no-boot rows above, in order.", ""]
+        lines += _by_mac(failing)
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
