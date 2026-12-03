@@ -69,10 +69,10 @@ jobs:
           persist-credentials: false
 
       # Installs the python.org framework build in /Library/Frameworks, which
-      # .bridgepatcher-venv/bin/python3.13 points to
+      # .bridgepatcher-venv/bin/python3.13 points to, in the version the build uses
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          python-version-file: .python-version
 
       # delocate (delocate-merge) merges separate x86_64 and arm64 wheels into universal2,
       # like ci_tooling/build_modules/universal2.py does for builds from source

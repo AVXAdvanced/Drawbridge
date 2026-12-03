@@ -1,0 +1,319 @@
+name: Update Python
+
+# Once a week, checks whether a newer Python 3.13 release than the one pinned in
+# .python-version is out and, if so, opens a PR that moves the build to it - but only when
+# that release causes no regression. It runs .github/scripts/update_python.py.
+#
+# The pin matters because .bridgepatcher-venv/bin/python3.13 is a symlink to the python.org
+# framework build in /Library/Frameworks: actions/setup-python installs the pinned version
+# there for build-release.yml and update-venv-packages.yml, and PyInstaller bundles that
+# interpreter, its standard library and its OpenSSL into BridgePatcher.app.
+#
+#   detect    finds the newest stable 3.13 release that actions/setup-python can install on
+#             macOS arm64 and x64. Nothing else runs when .python-version already has it or
+#             an open PR already proposes it.
+#   check     runs the same checks with the pinned version (baseline) and the new one
+#             (candidate), on the arm64 runner and the Intel runner the release build uses:
+#             interpreter (version, python.org framework, OpenSSL 3), the Mach-O files of the
+#             framework (x86_64 for macOS 10.13, arm64 for macOS 11.0), imports of every
+#             standard library extension module, every package in the venv and every project
+#             module, `pip check` and compiling the project with warnings as errors. On arm64
+#             it also builds BridgePatcher.app unsigned with Build-Project.command, like
+#             build-release.yml does, and checks the app: bundled Python version, Mach-O files,
+#             files in the app and the modules PyInstaller couldn't find.
+#   compare   compares the reports. Something that passes with the baseline but fails or is
+#             gone with the candidate, a new failure, or a failing interpreter/build check
+#             is a regression: the run fails and no PR is opened. Failures both versions share
+#             are listed but don't block.
+#   propose   writes the new version to .python-version and .bridgepatcher-venv/pyvenv.cfg and
+#             opens the PR from a bot/update-python-<version> branch, with the comparison.
+#             A newer update closes the older PR, and an open bot PR is closed once main
+#             already pins the newest version.
+#
+# The checks run in jobs that can only read the repository, since they install Python and
+# download the build's assets. Only the propose job can write, and it changes nothing but the
+# two version lines.
+#
+# Everything the pinned Python ships ends up in BridgePatcher.app, so nothing is pushed to
+# main: a maintainer tests the app built from the PR (High Sierra on Intel, a current macOS)
+# and merges by hand (no auto-merge).
+#
+# PRs opened with GITHUB_TOKEN don't trigger other workflows, so the required checks don't
+# start by themselves. If the bot app of the update-user-agents workflow is set up (variable
+# UA_APP_ID, secret UA_APP_PRIVATE_KEY), its token is used here as well and the checks start
+# normally. Without it, close and reopen the PR to start them.
+#
+# Run it by hand from the Actions tab ("Run workflow") to check right away.
+
+on:
+  schedule:
+    - cron: "23 5 * * 2"   # weekly, Tuesdays 05:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: update-python
+  cancel-in-progress: false
+
+env:
+  PREFIX: bot/update-python-
+
+jobs:
+  detect:
+    if: github.repository_owner == 'bridgepatcher'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      current: ${{ steps.latest.outputs.current }}
+      latest: ${{ steps.latest.outputs.latest }}
+      update: ${{ steps.latest.outputs.update }}
+      proposed: ${{ steps.open-pr.outputs.proposed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Find the newest Python 3.13 release
+        id: latest
+        run: python3 .github/scripts/update_python.py latest
+
+      - name: Look for an open PR with this update
+        id: open-pr
+        if: steps.latest.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ env.PREFIX }}${{ steps.latest.outputs.latest }}
+        run: |
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            echo "Python ${BRANCH#"$PREFIX"} is already proposed in #$pr."
+            echo "proposed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "proposed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  check:
+    needs: detect
+    if: needs.detect.outputs.update == 'true' && needs.detect.outputs.proposed != 'true'
+    name: ${{ matrix.role }} ${{ matrix.version }} (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Same runners as build-release.yml. The app is built on arm64 only: the build is
+        # universal2 either way, the Intel runner checks the interpreter running natively.
+        include:
+          - { role: baseline,  version: "${{ needs.detect.outputs.current }}", runner: macos-15,       build: true }
+          - { role: candidate, version: "${{ needs.detect.outputs.latest }}",  runner: macos-15,       build: true }
+          - { role: baseline,  version: "${{ needs.detect.outputs.current }}", runner: macos-15-intel, build: false }
+          - { role: candidate, version: "${{ needs.detect.outputs.latest }}",  runner: macos-15-intel, build: false }
+    env:
+      # Release guard and PatcherSupportPkg lookups of Build-Project.command, see build-release.yml
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Installs the python.org framework build in /Library/Frameworks, which
+      # .bridgepatcher-venv/bin/python3.13 points to
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.version }}
+
+      # Same build steps as build-release.yml, unsigned (no identity is imported here).
+      # A failed build is recorded as build:app by the check below instead of ending the job.
+      - name: Build BridgePatcher.app
+        if: matrix.build
+        id: build
+        continue-on-error: true
+        run: |
+          source .bridgepatcher-venv/bin/activate
+          ./Build-Project.command --run-as-individual-steps --reset-dmg-cache --prepare-assets \
+            --ignore-release --use-python-openssl --no-auto-detect-identity
+          ./Build-Project.command --run-as-individual-steps --reset-pyinstaller-cache --prepare-application \
+            --ignore-release --use-python-openssl --no-auto-detect-identity
+
+      - name: Run the checks
+        env:
+          ROLE: ${{ matrix.role }}
+          VERSION: ${{ matrix.version }}
+          APP_ARGS: ${{ matrix.build && '--app dist/BridgePatcher.app' || '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/report"
+          # shellcheck disable=SC2086 # APP_ARGS is empty or two words
+          .bridgepatcher-venv/bin/python .github/scripts/update_python.py check \
+            --role "$ROLE" --expected "$VERSION" --report "$RUNNER_TEMP/report/report.json" $APP_ARGS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: report-${{ matrix.role }}-${{ matrix.runner }}
+          path: ${{ runner.temp }}/report/report.json
+          retention-days: 14
+
+  compare:
+    needs: [detect, check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: report-*
+          path: ${{ runner.temp }}/reports
+
+      - name: Compare the candidate with the baseline
+        env:
+          LATEST: ${{ needs.detect.outputs.latest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 .github/scripts/update_python.py compare \
+            --reports "$RUNNER_TEMP/reports" --summary "$RUNNER_TEMP/out/summary.md" || status=$?
+          if [ -f "$RUNNER_TEMP/out/summary.md" ]; then cat "$RUNNER_TEMP/out/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -n "${status:-}" ]; then
+            echo "::error::Python $LATEST isn't proposed: see the regressions in the job summary."
+          fi
+          exit "${status:-0}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-update-summary
+          path: ${{ runner.temp }}/out/summary.md
+          retention-days: 7
+
+  propose:
+    needs: [detect, compare]
+    # Also runs when there is nothing to update, to close bot PRs that are no longer needed
+    if: >-
+      always() && needs.detect.result == 'success' &&
+      (needs.detect.outputs.update != 'true' || (needs.detect.outputs.proposed != 'true' && needs.compare.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BASE: ${{ github.event.repository.default_branch }}
+      GH_REPO: ${{ github.repository }}
+      HAS_APP: ${{ vars.UA_APP_ID != '' }}
+      UPDATE: ${{ needs.detect.outputs.update }}
+      CURRENT: ${{ needs.detect.outputs.current }}
+      LATEST: ${{ needs.detect.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The commit the checks ran on
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Create a token for the bot app
+        id: app-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.UA_APP_ID }}
+          private-key: ${{ secrets.UA_APP_PRIVATE_KEY }}
+
+      - uses: actions/download-artifact@v4
+        if: env.UPDATE == 'true'
+        with:
+          name: python-update-summary
+          path: ${{ runner.temp }}/in
+
+      - name: Open a PR with the Python update
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+        run: |
+          git config core.hooksPath /dev/null
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          branch=""
+          if [ "$UPDATE" = true ]; then
+            branch="$PREFIX$LATEST"
+            python3 .github/scripts/update_python.py apply --version "$LATEST"
+            changed=$(git diff --name-only)
+            if [ "$changed" != "$(printf '.bridgepatcher-venv/pyvenv.cfg\n.python-version')" ]; then
+              echo "::error::The update changes other files than .python-version and pyvenv.cfg:"
+              echo "$changed"
+              exit 1
+            fi
+            git add .python-version .bridgepatcher-venv/pyvenv.cfg
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -F - <<EOF
+          Update the build Python to $LATEST
+
+          Generated by the update-python workflow.
+          EOF
+          fi
+
+          # Close bot PRs for any other (outdated) version
+          gh pr list --base "$BASE" --state open --json number,headRefName \
+            --jq ".[] | select(.headRefName | startswith(\"$PREFIX\")) | \"\(.number) \(.headRefName)\"" |
+          while read -r old old_branch; do
+            [ "$old_branch" = "$branch" ] && continue
+            if [ -n "$branch" ]; then
+              msg="Superseded by the update to Python $LATEST. / Durch die Aktualisierung auf Python $LATEST ersetzt."
+            else
+              msg="✅ \`$BASE\` already pins the newest Python $CURRENT. Closing. / \`$BASE\` verwendet schon das neueste Python $CURRENT. Wird geschlossen."
+            fi
+            gh pr close "$old" --comment "$msg" > /dev/null
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$old_branch" > /dev/null 2>&1 \
+              || echo "::warning::Closed #$old but couldn't delete its branch $old_branch - delete it by hand."
+            echo "Closed outdated PR #$old."
+          done
+
+          if [ -z "$branch" ]; then
+            echo "$BASE already pins the newest Python $CURRENT."
+            exit 0
+          fi
+
+          # The branch may already exist from an earlier run whose PR couldn't be created.
+          # Reuse it then - pushing a new commit there would be a force push.
+          if git ls-remote --exit-code -q "$remote" "refs/heads/$branch" > /dev/null; then
+            echo "Branch $branch already exists, reusing it."
+          else
+            git push -q "$remote" "HEAD:refs/heads/$branch"
+            echo "Pushed $(git rev-parse --short HEAD) to $branch."
+          fi
+
+          {
+            echo "<!-- update-python -->"
+            echo "Moves the Python BridgePatcher.app is built with from $CURRENT to $LATEST (\`.python-version\`, read by actions/setup-python in build-release.yml and update-venv-packages.yml)."
+            echo
+            cat "$RUNNER_TEMP/in/summary.md"
+            echo
+            echo "> [!IMPORTANT]"
+            echo "> The checks above found no regression, but they can't start the app. PyInstaller bundles this Python into BridgePatcher.app: download the app built from this branch and start it on macOS 10.13 High Sierra (Intel), macOS 11 Big Sur (Apple Silicon) and a current macOS before merging. Read the [changelog](https://docs.python.org/release/$LATEST/whatsnew/changelog.html). This PR is never merged automatically."
+            echo
+            echo "Opened by the weekly update-python run. It's closed automatically when a newer update replaces it or \`$BASE\` already pins the newest version."
+            echo
+            echo "<details><summary>Deutsch</summary>"
+            echo
+            echo "Aktualisiert das Python, mit dem BridgePatcher.app gebaut wird, von $CURRENT auf $LATEST. Die Prüfungen (Interpreter, Mach-O-Dateien für macOS 10.13/11.0, Importe, \`pip check\`, App-Build) haben gegenüber $CURRENT keine Verschlechterung gefunden, können die App aber nicht starten. Bitte vor dem Mergen die mit diesem Branch gebaute App unter High Sierra (Intel), Big Sur (Apple Silicon) und einem aktuellen macOS starten. Der PR wird nie automatisch gemergt und automatisch geschlossen, wenn eine neuere Aktualisierung ihn ersetzt oder \`$BASE\` schon die neueste Version verwendet."
+            echo "</details>"
+          } > "$RUNNER_TEMP/pr.md"
+
+          # With GITHUB_TOKEN this needs "Allow GitHub Actions to create and approve
+          # pull requests" enabled for the organization AND the repository.
+          if ! url=$(gh pr create --head "$branch" --base "$BASE" \
+                       --title "Update the build Python to $LATEST" --body-file "$RUNNER_TEMP/pr.md" 2>"$RUNNER_TEMP/pr_err.txt"); then
+            cat "$RUNNER_TEMP/pr_err.txt"
+            compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...$branch?expand=1"
+            echo "::error::Couldn't create the PR (is 'Allow GitHub Actions to create and approve pull requests' enabled in the org and repo settings?). The update is on $branch - open the PR manually: $compare"
+            exit 1
+          fi
+          echo "Opened PR ${url##*/}."
+
+          if [ "$HAS_APP" != true ]; then
+            echo "::warning::UA_APP_ID isn't set, so the required checks won't start on ${url##*/} by themselves (PRs opened with GITHUB_TOKEN don't trigger workflows). Close and reopen the PR to start them, or set up the app."
+          fi
