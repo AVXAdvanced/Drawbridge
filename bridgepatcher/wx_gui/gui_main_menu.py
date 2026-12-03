@@ -753,7 +753,9 @@ class MainFrame(wx.Frame):
         ID_GITHUB = wx.NewIdRef() if hasattr(wx, "NewIdRef") else wx.NewId()
         ID_UPDATE = wx.NewIdRef() if hasattr(wx, "NewIdRef") else wx.NewId()
 
-        html_markdown = markdown2.markdown(changelog_text, extras=["tables", "cuddled-lists"])
+        # safe_mode="escape": the release notes come from GitHub (remote input),
+        # so raw HTML in them is shown as text instead of being rendered.
+        html_markdown = markdown2.markdown(changelog_text, extras=["tables", "cuddled-lists"], safe_mode="escape")
         html_css = css_data.updater_css
 
         # Parent auf self gesetzt zur sauberen Speicherhierarchie
