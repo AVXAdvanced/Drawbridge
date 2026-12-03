@@ -283,8 +283,9 @@ jobs:
   # elsewhere the job summary is the only report).
   report:
     needs: [build, validate]
+    # !cancelled(): a run superseded by a newer push reports nothing - the newer one does
     if: >-
-      always() && needs.validate.result != 'skipped' && needs.validate.result != 'cancelled' &&
+      !cancelled() && needs.validate.result != 'skipped' && needs.validate.result != 'cancelled' &&
       github.event_name != 'pull_request' &&
       (github.ref == 'refs/heads/main' || github.event_name == 'release')
     runs-on: ubuntu-latest
@@ -301,6 +302,7 @@ jobs:
         uses: actions/github-script@v8
         env:
           CHECK_RESULT: ${{ needs.validate.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
         with:
           script: |
             const fs = require('fs');
@@ -319,13 +321,22 @@ jobs:
             let result = null, findings = '';
             try { result = JSON.parse(fs.readFileSync(`${dir}/result.json`, 'utf8')); } catch {}
             try { findings = fs.readFileSync(`${dir}/issue.md`, 'utf8'); } catch {}
-            const fatal = !result ? `no result was produced (validate job: ${process.env.CHECK_RESULT})` : result.fatal;
+            const fatal = !result ? `no result was produced (build job: ${process.env.BUILD_RESULT}, validate job: ${process.env.CHECK_RESULT})` : result.fatal;
             const failing = result ? (+result.failing || 0) : 0;
 
             // Only our own issue - anybody can paste the marker into an issue
             const issues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'all', creator: 'github-actions[bot]', per_page: 100 });
             const ours = issues.filter(i => !i.pull_request && i.body && i.body.includes(MARKER));
             const existing = ours.find(i => i.state === 'open') || ours[0];
+
+            // A run that couldn't test anything keeps the last report: say so in a comment instead
+            if (fatal && !findings && existing && existing.state === 'open') {
+              await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
+                `⚠️ ${where}: the check could not run, so the report above is from an earlier commit ([run](${runUrl})):\n\n` +
+                `\`${String(fatal).replace(/`/g, "'").slice(0, 500)}\`\n\n` +
+                `⚠️ ${where}: Der Check konnte nicht laufen, der Bericht oben stammt von einem früheren Commit.` });
+              return;
+            }
 
             if (!fatal && !failing) {
               if (existing && existing.state === 'open') {
