@@ -1,0 +1,182 @@
+name: Comment OpenCore check result
+
+# Posts the result of "Check shipped OpenCore on T2 and non-T2 Macs" on the PR.
+#
+# The check itself runs on `pull_request` with a read-only token because it
+# executes the PR's EFI builder and the PR's ocvalidate. This workflow runs
+# afterwards via workflow_run, from the default branch, with permission to
+# comment - and it never checks out or runs anything from the PR. The artifact
+# it reads was produced by PR code, so everything in it is treated as untrusted
+# data: the PR is looked up through the API (not taken from the artifact), and
+# every string is escaped before it goes into the comment.
+#
+# The comment explains every way the PR's EFI can panic the kernel or stop a
+# T2 or non-T2 Mac from booting with the shipped OpenCore: what causes it and
+# which Macs it affects. New ones fail the check; ones already on main are
+# listed separately, plus what the PR fixes. A PR with nothing to report gets
+# no comment (an earlier one is updated to ✅).
+
+on:
+  workflow_run:
+    workflows: ["Check shipped OpenCore on T2 and non-T2 Macs"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.conclusion != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: opencore-result
+          path: ${{ runner.temp }}/result
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Comment on the PR
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const MARKER = '<!-- opencore-check-bot -->';
+            const MAX = 25;
+            const { owner, repo } = context.repo;
+            const run = context.payload.workflow_run;
+            const headSha = run.head_sha, short = headSha.slice(0, 7);
+            const dir = `${process.env.RUNNER_TEMP}/result`;
+
+            // --- Find the PR through the API, never from the artifact ---
+            // run.pull_requests can also list PRs from *other* repos (forks) that
+            // share this head SHA - their numbers 404 here.
+            const repoId = context.payload.repository.id;
+            let number = null;
+            for (const p of run.pull_requests || []) {
+              if (p.base && p.base.repo && p.base.repo.id === repoId &&
+                  p.head && p.head.sha === headSha) number = p.number;
+            }
+            if (!number && run.head_repository) {
+              const pulls = await github.paginate(github.rest.pulls.list, {
+                owner, repo, state: 'open', per_page: 100,
+                head: `${run.head_repository.owner.login}:${run.head_branch}` });
+              const match = pulls.find(p => p.head.sha === headSha);
+              if (match) number = match.number;
+            }
+            if (!number) { core.info(`No open PR at ${headSha} - nothing to comment on`); return; }
+            let pr;
+            try {
+              ({ data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number }));
+            } catch (e) {
+              if (e.status === 404) { core.info(`#${number} is not a PR in ${owner}/${repo} - nothing to comment on`); return; }
+              throw e;
+            }
+            if (pr.state !== 'open' || pr.head.sha !== headSha) {
+              core.info(`PR #${number} has moved on from ${short} - the newer run will comment`);
+              return;
+            }
+
+            // --- Read the result (untrusted data) ---
+            if (fs.existsSync(`${dir}/skipped`)) return;
+            let result = null;
+            try { result = JSON.parse(fs.readFileSync(`${dir}/result.json`, 'utf8')); } catch {}
+            if (!result && run.conclusion === 'success') return;   // nothing ran, nothing to say
+
+            const arr = v => Array.isArray(v) ? v : [];
+            const esc = s => String(s ?? '').replace(/[|`<>\[\]\\*_#]/g, c => '&#' + c.charCodeAt(0) + ';')
+                                            .replace(/@/g, '@\u200b').replace(/\s+/g, ' ').slice(0, 600);
+            const FAILING = { 'kernel-panic': 'kernel panic risk', 'no-boot': 'can stop the Mac from booting' };
+            const fatal = !result ? 'no result was produced' : (result.fatal ? String(result.fatal) : null);
+            const groups = result ? arr(result.groups) : [];
+            const failing = groups.filter(g => g && FAILING[g.risk]);
+            const added = failing.filter(g => g.new === true);
+            const known = failing.filter(g => g.new !== true);
+            const otherNew = groups.filter(g => g && !FAILING[g.risk] && g.new === true);
+            const fixed = result ? arr(result.fixed).filter(g => g && FAILING[g.risk]) : [];
+
+            const macs = list => {
+              list = arr(list);
+              if (!list.length) return 'none';
+              const shown = list.slice(0, 40).map(m => `<code>${esc(m)}</code>`).join(', ');
+              return `${list.length}: ${shown}` + (list.length > 40 ? ` and ${list.length - 40} more` : '');
+            };
+            const explain = (g, n) =>
+              `##### ${n}. ${esc(g.subject)} - ${FAILING[g.risk]}\n\n` +
+              `**${g.check === 'efi:drivers' ? 'Built EFI' : 'ocvalidate'} says:** <code>${esc(g.detail)}</code>\n\n` +
+              `**What causes it:** ${esc(g.cause)}\n\n` +
+              `**T2 Macs affected:** ${macs(g.t2)}  \n` +
+              `**Non-T2 Macs affected:** ${macs(g.non_t2)}  \n` +
+              `**Scenarios:** ${arr(g.scenarios).map(esc).join('; ')}`;
+            const rows = list => `| Risk | Where | Says | T2 Macs | Non-T2 Macs |\n|---|---|---|---|---|\n` +
+              list.slice(0, MAX).map(g => `| ${FAILING[g.risk] || 'misread setting'} | <code>${esc(g.subject)}</code> | <code>${esc(g.detail)}</code> | ` +
+                                          `${arr(g.t2).length} | ${arr(g.non_t2).length} |`).join('\n') +
+              (list.length > MAX ? `\n\n…and ${list.length - MAX} more - see the [workflow run](${run.html_url}).` : '');
+
+            // Only our own comments - anybody can paste the marker into a comment
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const existing = comments.find(c => c.body && c.body.includes(MARKER) && c.user && c.user.type === 'Bot' && c.user.login === 'github-actions[bot]');
+
+            if (!fatal && !failing.length && !fixed.length && !existing) return;   // nothing to report, never commented
+
+            let headline, intro, introDe;
+            if (fatal) {
+              headline = `### ⚠️ The OpenCore check could not run`;
+              intro = `The check couldn't build EFIs from this PR (at ${short}) or run the shipped \`ocvalidate\` on them, so it can't tell whether the shipped OpenCore would panic or fail to boot a Mac with them:\n\n> ${esc(fatal)}\n\n` +
+                `This usually means the PR breaks \`efi_builder\`, \`support/validation.py\` or an import they need, or that \`payloads/OpenCore/ocvalidate\` isn't for the OpenCore version \`constants.py\` ships. See the [workflow run](${run.html_url}) for the log.`;
+              introDe = `Der Check konnte aus diesem PR (bei ${short}) keine EFIs bauen bzw. das ausgelieferte \`ocvalidate\` nicht darauf ausführen und kann daher nicht sagen, ob das ausgelieferte OpenCore damit einen Mac abstürzen lässt oder nicht starten lässt. ` +
+                `Meist bricht der PR \`efi_builder\`, \`support/validation.py\` oder einen benötigten Import, oder \`payloads/OpenCore/ocvalidate\` passt nicht zur OpenCore-Version in \`constants.py\`. Details im Workflow-Log.`;
+            } else if (added.length) {
+              headline = `### 🛑 This PR adds ${added.length} way(s) the shipped OpenCore can panic or stop Macs from booting`;
+              intro = `With this PR (at ${short}), OpenCore's own config checker finds ${failing.length} problem(s) in the EFI BridgePatcher builds that can end in a kernel panic or a Mac that doesn't boot. ` +
+                `**${added.length} of them are new in this PR** and fail this check` + (known.length ? `; ${known.length} are already on \`main\`.` : '.') +
+                ` Each one below says what causes it and which T2 and non-T2 Macs it hits.`;
+              introDe = `Mit diesem PR (bei ${short}) findet OpenCores eigener Config-Checker ${failing.length} Probleme im EFI, die in einer Kernel Panic oder einem Mac enden können, der nicht startet. ` +
+                `**${added.length} davon führt dieser PR neu ein** (der Check schlägt fehl)` + (known.length ? `, ${known.length} bestehen schon auf \`main\`.` : '.') +
+                ` Zu jedem steht unten, was ihn verursacht und welche T2- und Nicht-T2-Macs betroffen sind.`;
+            } else if (known.length) {
+              headline = `### ⚠️ ${known.length} problem(s) on \`main\` can still panic or stop Macs from booting`;
+              intro = `With this PR (at ${short}), these problems that are already on \`main\` can still end in a kernel panic or a Mac that doesn't boot. ` +
+                `This PR doesn't add any, so the check passes - but they are just as dangerous, and fixing them here is welcome.` +
+                (fixed.length ? ` It does fix ${fixed.length} other one(s) 🎉.` : '');
+              introDe = `Mit diesem PR (bei ${short}) können diese Probleme, die schon auf \`main\` bestehen, weiterhin in einer Kernel Panic oder einem Mac enden, der nicht startet. ` +
+                `Der PR führt keine neuen ein, daher besteht der Check - gefährlich sind sie trotzdem.` + (fixed.length ? ` ${fixed.length} andere behebt er 🎉.` : '');
+            } else if (fixed.length) {
+              headline = `### 🎉 This PR fixes ${fixed.length} OpenCore problem(s) on \`main\``;
+              intro = `With this PR (at ${short}), the shipped OpenCore finds nothing that can panic or stop a T2 or non-T2 Mac from booting: it fixes ${fixed.length} problem(s) that are on \`main\` and adds none. ` +
+                `Once it's merged, the tracking issue on \`main\` updates (or closes) on its own.`;
+              introDe = `Mit diesem PR (bei ${short}) findet das ausgelieferte OpenCore nichts mehr, was einen T2- oder Nicht-T2-Mac abstürzen lässt oder am Starten hindert: er behebt ${fixed.length} Probleme auf \`main\` und führt keine neuen ein.`;
+            } else {
+              headline = `### ✅ OpenCore check OK`;
+              intro = `The shipped OpenCore finds nothing in this PR's EFI builds that can panic or stop a T2 or non-T2 Mac from booting (checked at ${short}). Thanks!`;
+              introDe = `Das ausgelieferte OpenCore findet in den EFI-Builds dieses PRs nichts, was einen T2- oder Nicht-T2-Mac abstürzen lässt oder am Starten hindert (geprüft bei ${short}). Danke!`;
+            }
+
+            let body = `${MARKER}\n${headline}\n\n${intro}`;
+            if (added.length) {
+              body += `\n\n#### 🛑 New in this PR (${added.length})\n\n` +
+                      added.slice(0, MAX).map((g, i) => explain(g, i + 1)).join('\n\n') +
+                      (added.length > MAX ? `\n\n…and ${added.length - MAX} more - see the [workflow run](${run.html_url}).` : '');
+            }
+            if (known.length) body += `\n\n<details><summary>⚠️ Already on <code>main</code> (${known.length})</summary>\n\n${rows(known)}\n</details>`;
+            if (fixed.length) body += `\n\n<details><summary>🎉 Fixed by this PR - ${fixed.length} problem(s) that are on <code>main</code></summary>\n\n${rows(fixed)}\n</details>`;
+            if (otherNew.length && !fatal) {
+              body += `\n\n<details><summary>${otherNew.length} other new finding(s): OpenCore misreads a setting, macOS still boots</summary>\n\n${rows(otherNew)}\n</details>`;
+            }
+            if (failing.length) {
+              body += `\n\n<sub>Tested with the OpenCore in \`payloads/OpenCore\` and its \`ocvalidate\` on the EFI built for every supported Mac. ` +
+                `A kernel panic finding is about what OpenCore is told to inject into or patch in the kernel - no real Mac was booted.</sub>`;
+            }
+            body += `\n\n<details><summary>Deutsch</summary>\n\n${introDe}\n\nDieser Kommentar aktualisiert sich bei jedem Push automatisch.\n</details>`;
+            body += `\n\n<sub>Updates automatically on every push.</sub>`;
+
+            if (body.length > 65000) body = body.slice(0, 64000) + `\n\n…truncated - see the [workflow run](${run.html_url}).`;
+            if (existing) await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number: number, body });

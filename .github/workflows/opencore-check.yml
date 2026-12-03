@@ -1,0 +1,371 @@
+name: Check shipped OpenCore on T2 and non-T2 Macs
+
+# Tests the OpenCore BridgePatcher ships (payloads/OpenCore) against the EFI it
+# builds for every supported Mac, T2 and non-T2, and explains each way the
+# result can panic the kernel or stop a Mac from booting. It follows whatever
+# OpenCore version is shipped (constants.py and payloads/OpenCore), so an
+# OpenCore update is tested like any other change.
+#
+# .github/scripts/check_opencore.py runs in two jobs:
+#   build     (Linux)  runs the scenarios of BridgePatcher's --validate mode
+#                      (support/validation.py: every supported model, the
+#                      hardware dumps, default settings and every option on)
+#                      with the real EFI builder, keeps each config.plist and
+#                      checks that every enabled UEFI driver is in the built EFI.
+#   validate  (macOS)  runs the shipped payloads/OpenCore/ocvalidate - OpenCore's
+#                      own config checker, a macOS binary from the same release
+#                      as the shipped OpenCore.efi - on each config.plist, maps
+#                      every finding to what it does at boot and groups them by
+#                      T2 / non-T2 Mac.
+# It can't boot a real kernel: a kernel panic finding is about what OpenCore is
+# told to inject or patch, not a test on hardware. Kexts and kernel patches are
+# also covered by boot-panic-check.yml, Apple Secure Boot by
+# secure-boot-model-check.yml.
+#
+# Pull requests:
+#   Both jobs run on `pull_request` with a read-only token and no write access -
+#   they have to, because they run the PR's EFI builder and the PR's ocvalidate.
+#   The check script always comes from the base branch, so a PR can't change
+#   what is checked. The base branch is built and validated too: findings that
+#   are already there are listed separately and don't fail the PR. The result
+#   is uploaded as an artifact; opencore-comment.yml (workflow_run, trusted)
+#   reads it as data and posts/updates the PR comment.
+#
+# Outside pull requests (push to main, releases, weekly, manual):
+#   The result is kept in one tracking issue ("OpenCore check: ..."), updated on
+#   every run on main and every release, and closed automatically once nothing
+#   can panic or stop a Mac from booting anymore. A check that can't run at all
+#   (e.g. ocvalidate isn't for the OpenCore version constants.py ships) is
+#   reported too. Findings that don't stop macOS from booting are listed in the
+#   issue but don't open it on their own.
+
+on:
+  # No `paths` filter for PRs: with one, PRs that don't touch the patcher get
+  # no check at all (nothing on the PR, and a required check would wait
+  # forever). The "Decide what to check" step skips the expensive part instead.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths:
+      - "bridgepatcher/**"
+      - "payloads/Config/**"
+      - "payloads/OpenCore/**"
+      - "payloads/Drivers/**"
+      - "requirements.txt"
+      - ".github/scripts/check_opencore.py"
+      - ".github/scripts/check_secure_boot_model.py"
+      - ".github/workflows/opencore-check.yml"
+  release:
+    types: [published]
+  schedule:
+    - cron: "35 7 * * 1"   # Mondays 07:35 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Runs from other branches (manual dispatches) share ONE group instead of one per
+# branch, so starting this on many branches at once can't fan out into parallel runs.
+concurrency:
+  group: opencore-check-${{ github.event.pull_request.number || ((github.ref == 'refs/heads/main' || github.ref_type == 'tag') && github.ref) || 'other-branches' }}
+  cancel-in-progress: true
+
+env:
+  # What the patcher imports besides the macOS-only modules (pyobjc, wx, ...),
+  # which the script replaces with inert stubs on Linux.
+  CHECK_DEPS: "requests packaging py_sip_xnu markdown markdown2"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      # PRs that change nothing the EFI or the check depends on pass right
+      # away - their EFI is identical to main's, which is checked on push.
+      - name: Decide what to check
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename'); then
+            echo "::warning::Couldn't list the PR's files - checking everything"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          relevant=$(printf '%s\n' "$files" | grep -E '^(bridgepatcher/|payloads/(Config|OpenCore|Drivers)/|requirements\.txt$|\.github/scripts/check_opencore\.py$|\.github/scripts/check_secure_boot_model\.py$|\.github/workflows/opencore-check\.yml$)' || true)
+          if [ -n "$relevant" ]; then
+            echo "Relevant changes:"; printf '  %s\n' $relevant
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "This PR doesn't change the patcher, payloads/Config, payloads/OpenCore, payloads/Drivers or the check - nothing to check"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Nothing to check
+        if: steps.scope.outputs.run != 'true'
+        run: |
+          out="$RUNNER_TEMP/opencore-result"
+          mkdir -p "$out"
+          # A clean result, so an earlier complaint on this PR is resolved
+          echo '{"fatal": null, "groups": [], "fixed": [], "failing": 0, "failing_new": 0, "not_relevant": true}' > "$out/result.json"
+          {
+            echo "## Shipped OpenCore on T2 and non-T2 Macs"
+            echo ""
+            echo "✅ This PR doesn't change the patcher, \`payloads/Config\`, \`payloads/OpenCore\`, \`payloads/Drivers\` or the check - nothing to check."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result
+        if: steps.scope.outputs.run != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencore-result
+          path: ${{ runner.temp }}/opencore-result/
+          retention-days: 1
+
+      # Trusted copy: the base branch for PRs, otherwise the pushed/released commit.
+      # The check script is always taken from here.
+      - uses: actions/checkout@v4
+        if: steps.scope.outputs.run == 'true'
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: trusted
+          persist-credentials: false
+
+      # The PR (merged with its base, as GitHub tests it). Its EFI builder is
+      # executed by the check - fine here, this job can't write anything.
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' && steps.scope.outputs.run == 'true'
+        with:
+          path: pr
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        if: steps.scope.outputs.run == 'true'
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: python3 -m pip install --quiet --disable-pip-version-check $CHECK_DEPS
+
+      # A failed build still uploads what it got; validate reports it as "could not run"
+      - name: Build an EFI for every Mac
+        if: steps.scope.outputs.run == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          out="$RUNNER_TEMP/opencore-configs"
+          script="trusted/.github/scripts/check_opencore.py"
+          if [ ! -f "$script" ]; then
+            # The base branch doesn't have the check yet
+            echo "::notice::$script doesn't exist on the base branch yet - nothing to check"
+            mkdir -p "$out" && echo "skipped" > "$out/skipped"
+            exit 0
+          fi
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 "$script" build --root pr --out "$out/current" || \
+              echo "::warning::The PR's EFI builder could not build every Mac - see above"
+            python3 "$script" build --root trusted --out "$out/base" || \
+              echo "::warning::The base branch's EFI builder could not build every Mac - see above"
+          else
+            python3 "$script" build --root trusted --out "$out/current" || \
+              echo "::warning::The EFI builder could not build every Mac - see above"
+          fi
+
+      - name: Upload configs
+        if: always() && steps.scope.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencore-configs
+          path: ${{ runner.temp }}/opencore-configs/
+          # The repo caps artifact retention at 1 day; validate reads it right away
+          retention-days: 1
+          if-no-files-found: ignore
+
+  validate:
+    needs: build
+    if: always() && needs.build.result != 'cancelled' && needs.build.outputs.run == 'true'
+    # ocvalidate in payloads/OpenCore is a macOS binary
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: trusted
+          persist-credentials: false
+
+      # The PR's payloads/OpenCore/ocvalidate is run on the PR's configs - a PR
+      # that updates OpenCore is tested with its new ocvalidate
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          path: pr
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: opencore-configs
+          path: ${{ runner.temp }}/opencore-configs
+
+      - name: Run the shipped ocvalidate on every config
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set +e
+          configs="$RUNNER_TEMP/opencore-configs"
+          out="$RUNNER_TEMP/opencore-result"
+          mkdir -p "$out"
+          script="trusted/.github/scripts/check_opencore.py"
+          if [ -f "$configs/skipped" ] || [ ! -f "$script" ]; then
+            echo "skipped" > "$out/skipped"
+            echo "rc=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 "$script" validate --root pr --configs "$configs/current" \
+              --baseline-root trusted --baseline-configs "$configs/base" \
+              --json "$out/result.json" --summary "$out/summary.md"
+          else
+            python3 "$script" validate --root trusted --configs "$configs/current" \
+              --json "$out/result.json" --summary "$out/summary.md" --issue "$out/issue.md"
+          fi
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          [ -f "$out/summary.md" ] && cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencore-result
+          path: ${{ runner.temp }}/opencore-result/
+          retention-days: 1
+          if-no-files-found: ignore
+
+      - name: Fail if the shipped OpenCore can panic or stop a Mac from booting
+        if: steps.check.outputs.rc != '0'
+        env:
+          RC: ${{ steps.check.outputs.rc }}
+        run: |
+          if [ "$RC" = "1" ]; then
+            echo "::error::The shipped OpenCore can panic or stop a Mac from booting with this EFI - see the summary"
+          else
+            echo "::error::The OpenCore check could not run - see the log above"
+          fi
+          exit 1
+
+  # Outside PRs: keep the result in one tracking issue (main and releases only;
+  # elsewhere the job summary is the only report).
+  report:
+    needs: [build, validate]
+    if: >-
+      always() && needs.validate.result != 'skipped' && needs.validate.result != 'cancelled' &&
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'release')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: opencore-result
+          path: ${{ runner.temp }}/result
+
+      - name: Update tracking issue
+        uses: actions/github-script@v8
+        env:
+          CHECK_RESULT: ${{ needs.validate.result }}
+        with:
+          script: |
+            const fs = require('fs');
+            const MARKER = '<!-- opencore-check-main-report -->';
+            const TITLE = 'OpenCore check: the shipped OpenCore can panic or stop T2/non-T2 Macs from booting on main';
+            const { owner, repo } = context.repo;
+            const dir = `${process.env.RUNNER_TEMP}/result`;
+            const sha = context.sha, short = sha.slice(0, 7);
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const isRelease = context.eventName === 'release';
+            const tag = isRelease ? context.payload.release.tag_name : null;
+            const where = isRelease ? `release \`${tag}\` (${short})` : `\`main\` (at ${short})`;
+
+            if (fs.existsSync(`${dir}/skipped`)) return;
+
+            let result = null, findings = '';
+            try { result = JSON.parse(fs.readFileSync(`${dir}/result.json`, 'utf8')); } catch {}
+            try { findings = fs.readFileSync(`${dir}/issue.md`, 'utf8'); } catch {}
+            const fatal = !result ? `no result was produced (validate job: ${process.env.CHECK_RESULT})` : result.fatal;
+            const failing = result ? (+result.failing || 0) : 0;
+
+            // Only our own issue - anybody can paste the marker into an issue
+            const issues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'all', creator: 'github-actions[bot]', per_page: 100 });
+            const ours = issues.filter(i => !i.pull_request && i.body && i.body.includes(MARKER));
+            const existing = ours.find(i => i.state === 'open') || ours[0];
+
+            if (!fatal && !failing) {
+              if (existing && existing.state === 'open') {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
+                  `✅ ${where}: the shipped OpenCore finds nothing that can panic or stop a T2 or non-T2 Mac from booting anymore ([run](${runUrl})). Closing.\n\n` +
+                  `✅ ${where}: Das ausgelieferte OpenCore findet nichts mehr, was einen T2- oder Nicht-T2-Mac abstürzen lässt oder am Starten hindert. Wird geschlossen.` });
+                await github.rest.issues.update({ owner, repo, issue_number: existing.number, state: 'closed', state_reason: 'completed' });
+              }
+              return;
+            }
+
+            let body =
+              `${MARKER}\n` +
+              (isRelease && failing ? `> [!CAUTION]\n> **Release \`${tag}\` is affected.** Consider pulling it or marking it as broken before people boot with its EFI.\n\n` : '') +
+              `Automatic report of the OpenCore check on ${where}, [run](${runUrl}). ` +
+              `Updated on every push to \`main\` that touches the patcher or its payloads, every release and every Monday; ` +
+              `closed automatically once nothing below can panic or stop a Mac from booting.\n\n` +
+              `**What is tested:** the OpenCore BridgePatcher ships (\`payloads/OpenCore\`) against the EFI BridgePatcher builds ` +
+              `for every supported T2 and non-T2 Mac. OpenCore's own config checker, \`ocvalidate\`, from the same release reads each ` +
+              `\`config.plist\`; every finding is explained below with what it does at boot and which Macs it affects. ` +
+              `Kernel panic findings are about what OpenCore is told to inject into or patch in the kernel - no real Mac was booted.\n\n` +
+              `<details><summary>Deutsch</summary>\n\n` +
+              `Automatischer Bericht des OpenCore-Checks auf ${where}. Getestet wird das ausgelieferte OpenCore (\`payloads/OpenCore\`) ` +
+              `mit dem EFI, das BridgePatcher für jeden unterstützten T2- und Nicht-T2-Mac baut: \`ocvalidate\` aus demselben ` +
+              `OpenCore-Release prüft jede \`config.plist\`. Jeder Fund unten erklärt, was er beim Start bewirkt (Kernel Panic ` +
+              `oder kein Start) und welche Macs betroffen sind. Wird automatisch geschlossen, sobald nichts mehr davon zutrifft.\n` +
+              (isRelease && failing ? `\n**Release \`${tag}\` ist betroffen** - ggf. zurückziehen oder als defekt markieren.\n` : '') +
+              `</details>\n\n`;
+
+            if (fatal && !findings) {
+              body += `## ❌ The check could not run\n\n\`${String(fatal).replace(/`/g, "'").slice(0, 500)}\`\n\n` +
+                      `Until it runs again, nothing tests the shipped OpenCore. See the [run log](${runUrl}).\n\n` +
+                      `Der Check konnte nicht laufen - bis er wieder läuft, testet nichts das ausgelieferte OpenCore.\n`;
+            }
+            body += findings;
+            if (body.length > 65000) body = body.slice(0, 64000) + `\n\n…truncated - see the [run log](${runUrl}).`;
+
+            if (existing) {
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, title: TITLE, body, state: 'open' });
+              if (existing.state === 'closed' || isRelease) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
+                  `⚠️ ${isRelease ? `Release \`${tag}\` is affected` : 'Back on main'} (${short}, [run](${runUrl})) - see the updated description.` });
+              }
+            } else {
+              await github.rest.issues.create({ owner, repo, title: TITLE, body });
+            }
