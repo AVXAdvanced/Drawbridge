@@ -51,10 +51,11 @@ jobs:
       - name: Checkout BridgePatcher
         uses: actions/checkout@v4
 
+      # The exact version is pinned in .python-version and updated by update-python.yml
       - name: Set up Python 3.13
         uses: actions/setup-python@v6
         with:
-          python-version: '3.13'
+          python-version-file: .python-version
       
       - name: Import BridgePatcher signing identity
         # Fail fast instead of hanging until the 6-hour job limit if any
