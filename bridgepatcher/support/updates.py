@@ -6,6 +6,7 @@ Returns dict with Link and Version of the latest binary update if available
 """
 
 import re
+import html
 import time
 import hashlib
 import logging
@@ -325,6 +326,17 @@ _CHECKSUM_HEADING = re.compile(r"^### SHA256 checksums?\s*$", re.MULTILINE)
 _MANUAL_CHECK_HINT = re.compile(r"^Check a download on macOS with .*$", re.MULTILINE)
 # GitHub's alert syntax ("> [!WARNING]"), which markdown2 shows as plain text.
 _GITHUB_ALERT = re.compile(r"^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$", re.MULTILINE | re.IGNORECASE)
+# GitHub inserts pasted screenshots as HTML ("<img ... src=... />"). The download
+# window escapes HTML from the release notes, so the tag showed up as text there.
+# Images uploaded to GitHub are turned into Markdown images, which markdown2 renders
+# (and still sanitizes) with safe_mode="escape". Other images become a link.
+_HTML_IMAGE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_HTML_ATTRIBUTE = re.compile(r"""\b(src|alt)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+_GITHUB_IMAGE_URL = re.compile(
+    r"^https://(?:github\.com/user-attachments/assets/|(?:private-)?user-images\.githubusercontent\.com/)"
+    r"[A-Za-z0-9._~/%?=&+-]+$"
+)
+_SAFE_LINK_URL = re.compile(r"^https://[A-Za-z0-9._~/%?=&+:#-]+$")
 
 
 def changelog_from_release_notes(body: Optional[str], sha256: Optional[str] = None, asset: Optional[str] = None) -> str:
@@ -356,11 +368,28 @@ def changelog_from_release_notes(body: Optional[str], sha256: Optional[str] = No
             checksums += "\n\n" + _automatic_check_note(asset)
 
     cuts = [i for i in (text.find(_ASSET_INFORMATION_HEADING), start) if i != -1]
-    notes = _HTML_COMMENT.sub("", text[:min(cuts)] if cuts else text).strip()
+    notes = _HTML_COMMENT.sub("", text[:min(cuts)] if cuts else text)
+    notes = _HTML_IMAGE.sub(_markdown_image, notes).strip()
 
     if not checksums and not _CHECKSUM_HEADING.search(notes):
         checksums = _package_checksum_note(sha256, asset)
     return "\n\n".join(part for part in (notes, checksums) if part)
+
+
+def _markdown_image(match: re.Match) -> str:
+    """
+    Markdown for an HTML <img> tag from the release notes: an image if it was
+    uploaded to GitHub, a link to it if it's elsewhere, or just its alt text.
+    """
+    attributes = {m.group(1).lower(): m.group(2) if m.group(2) is not None else m.group(3) for m in _HTML_ATTRIBUTE.finditer(match.group(0))}
+    src = html.unescape(attributes.get("src") or "").strip()
+    alt = re.sub(r"[\[\]()\\`*_<>\s]+", " ", html.unescape(attributes.get("alt") or "")).strip()
+
+    if _GITHUB_IMAGE_URL.match(src):
+        return f"![{alt}]({src})"
+    if _SAFE_LINK_URL.match(src):
+        return f"[{alt or 'Image'}]({src})"
+    return alt
 
 
 def _package_checksum_note(sha256: Optional[str], asset: Optional[str]) -> str:
