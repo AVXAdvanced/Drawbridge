@@ -69,7 +69,7 @@ def patcher_version_display_name(patcher_version: str) -> str:
 class Constants:
     def __init__(self) -> None:
         # Patcher Versioning
-        self.patcher_version:                 str = "4.0.0.2000005.2"
+        self.patcher_version:                 str = "4.0.0.2000005.3"
         self.patcher_version_label:           str = patcher_version_display_name(self.patcher_version)
         self.copyright_date:                  str = "Copyright © 2020-2026 Dortania and OpenCore Legacy Patcher contributors · © 2026 BridgePatcher contributors"
         self.bundle_identifier:               str = "com.bridgepatcher.bridgepatcher"
@@ -105,7 +105,7 @@ class Constants:
         self.installer_pkg_url:               str = f"{self.repo_link.rstrip('/')}/releases/download/{self.patcher_version}/AutoPkg-Assets-T2.pkg"
 
         # OpenCore Versioning
-        self.opencore_version_non_t2: str  = "1.0.8" # Non-T2 Macs
+        self.opencore_version_non_t2: str  = "1.0.9" # Non-T2 Macs
         self.opencore_version_t2:     str  = self.opencore_version_non_t2 # T2 Macs now use the same OpenCore
         self.opencore_build_for_t2:   bool = True    # Set by efi_builder/build.py for the target model
 
