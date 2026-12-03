@@ -10,7 +10,12 @@ byte with the copy in the project it comes from (SOURCES below):
                  apfs_aligned)
   OpenCorePkg    the RELEASE zip of the acidanthera/OpenCorePkg release that
                  constants.py ships (opencore_version_non_t2), so these drivers
-                 always match the shipped OpenCore (NvmExpressDxe, XhciDxe)
+                 always match the shipped OpenCore (NvmExpressDxe, XhciDxe).
+                 If constants.py ships a version newer than acidanthera's latest
+                 release (a nightly build), there is no release to compare with
+                 yet: these files are skipped with a note until that version is
+                 released. A version that is not newer but has no release is
+                 still reported as an error.
 
 Git sources are read with git (sparse, blobless clone), so every file is checked
 against the commit it comes from. The OpenCorePkg zip is only used when its SHA-256
@@ -52,6 +57,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -66,6 +72,7 @@ GIT = "/usr/bin/git"
 REQUEST_TIMEOUT = 60
 CONSTANTS_FILE = "bridgepatcher/constants.py"
 OPENCORE_VERSION_RE = re.compile(r'opencore_version_non_t2\s*:\s*str\s*=\s*"(\d+\.\d+\.\d+)"')
+RELEASE_TAG_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 # Where every tracked file comes from.
 #   type "git":     repo, branch (None = default branch), dir = folder in that repo
@@ -124,6 +131,11 @@ EFI_SUBSYSTEMS = (0xA, 0xB, 0xC)
 
 
 class UpdateError(Exception):
+    pass
+
+
+class NotReleasedError(UpdateError):
+    # The shipped version is newer than upstream's latest release (a nightly build)
     pass
 
 
@@ -231,7 +243,19 @@ class OpenCoreSource:
     def __init__(self, name: str, config: dict, version: str):
         self.name = name
         self.repo = config["repo"]
-        release = github_api(f"repos/{self.repo}/releases/tags/{version}")
+        try:
+            release = github_api(f"repos/{self.repo}/releases/tags/{version}")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            latest = github_api(f"repos/{self.repo}/releases/latest").get("tag_name") or ""
+            if version_tuple(version) > version_tuple(latest):
+                raise NotReleasedError(
+                    f"BridgePatcher ships OpenCore {version}, which {self.repo} hasn't released yet "
+                    f"(latest release: {latest}), so there is no release zip to compare with. "
+                    f"These files are checked again once {version} is released."
+                ) from e
+            raise UpdateError(f"{self.repo} has no release {version} (latest release: {latest})") from e
         asset_name = f"OpenCore-{version}-RELEASE.zip"
         asset = next((a for a in release.get("assets", []) if a.get("name") == asset_name), None)
         if asset is None:
@@ -264,6 +288,13 @@ class OpenCoreSource:
         return set()
 
 
+def version_tuple(version: str) -> tuple:
+    match = RELEASE_TAG_RE.fullmatch(version)
+    if not match:
+        raise UpdateError(f"Unexpected OpenCore version: {version!r}")
+    return tuple(int(part) for part in match.groups())
+
+
 def opencore_version() -> str:
     match = OPENCORE_VERSION_RE.search((ROOT / CONSTANTS_FILE).read_text(encoding="utf-8"))
     if not match:
@@ -271,9 +302,9 @@ def opencore_version() -> str:
     return match.group(1)
 
 
-def update(apply: bool, force: bool) -> tuple[list, list]:
-    """Returns (rows, warnings). rows: (file, source, status, upstream ref)."""
-    rows, warnings = [], []
+def update(apply: bool, force: bool) -> tuple[list, list, list]:
+    """Returns (rows, warnings, notes). rows: (file, source, status, upstream ref)."""
+    rows, warnings, notes = [], [], []
     tracked = {local for config in SOURCES.values() for local in config["files"]}
 
     # Our files without a source
@@ -291,6 +322,11 @@ def update(apply: bool, force: bool) -> tuple[list, list]:
                     source = GitSource(name, config, work_dir)
                 else:
                     source = OpenCoreSource(name, config, opencore_version())
+            except NotReleasedError as e:
+                notes.append(f"{name} ({config['repo']}): {e}")
+                for local in config["files"]:
+                    rows.append((local, name, "⏭️ not released yet", ""))
+                continue
             except CHECK_ERRORS as e:
                 warnings.append(f"{name} ({config['repo']}) couldn't be checked: {e}")
                 for local in config["files"]:
@@ -312,7 +348,7 @@ def update(apply: bool, force: bool) -> tuple[list, list]:
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
-    return rows, warnings
+    return rows, warnings, notes
 
 
 def check_file(source, local: str, remote: str, apply: bool, force: bool, warnings: list) -> str:
@@ -343,7 +379,7 @@ def check_file(source, local: str, remote: str, apply: bool, force: bool, warnin
     return "⬆️ updated" if apply else "⬆️ out of date"
 
 
-def write_summary(path: str, rows: list, warnings: list, apply: bool) -> None:
+def write_summary(path: str, rows: list, warnings: list, notes: list, apply: bool) -> None:
     updated = [r for r in rows if r[2].startswith("⬆️")]
     lines = ["## EFI payload update (ACPI and Drivers)", ""]
     if updated:
@@ -352,6 +388,10 @@ def write_summary(path: str, rows: list, warnings: list, apply: bool) -> None:
         lines.append("Nothing to update.")
     lines += ["", "| File | Source | Status | Upstream |", "|---|---|---|---|"]
     lines += [f"| {f} | {s} | {st} | {ref} |" for f, s, st, ref in rows]
+    # Plain lines, not a quote block: the workflow reports every "> " line as a warning
+    if notes:
+        lines.append("")
+        lines += [f"ℹ️ {n}" for n in notes]
     if warnings:
         lines += ["", "> [!WARNING]", "> Needs a maintainer:", ">"]
         lines += [f"> {w}" for w in warnings]
@@ -365,14 +405,16 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="also replace files BridgePatcher changed after upstream")
     args = parser.parse_args()
 
-    rows, warnings = update(apply=not args.check, force=args.force)
+    rows, warnings, notes = update(apply=not args.check, force=args.force)
 
     for file, source, status, _ in rows:
         print(f"{status:<26} {file} ({source})")
+    for note in notes:
+        print(f"NOTE: {note}")
     for warning in warnings:
         print(f"WARNING: {warning}")
     if args.summary:
-        write_summary(args.summary, rows, warnings, apply=not args.check)
+        write_summary(args.summary, rows, warnings, notes, apply=not args.check)
 
     # A source that couldn't be checked is a warning, so the other sources still update.
     # Only fail when nothing at all could be checked.
