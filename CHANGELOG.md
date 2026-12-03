@@ -1,4 +1,18 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000005.2 - 4.0.0 alpha 20.5.2
+This version:
+- fixes a bug where the updater's changelog section may fail to display images
+- fixes a vulnerability where an attacker could escape HTML in the update dialog's release notes by pushing a malicious release that inside the text contains HTML code like this:
+
+    img src="x" onerror="document.body.style.background='yellow';window.fired_img=1">
+    svg onload="document.body.style.background='yellow';window.fired_svg=1"></svg>
+I intentionally broke the syntax so the updater doesn't execute it.
+Impact: an attacker may hack into the owner's account of this GitHub repository or worse, become an owner themselves to execute malicious code over HTML.
+
+Proof of concept:
+<img width="1712" height="910" alt="Bildschirmfoto 2026-12-03 um 04 57 07" src="https://github.com/user-attachments/assets/6ad89bdd-6a26-4668-8186-a597b7c381b9" />
+<img width="762" height="612" alt="Bildschirmfoto 2026-12-03 um 04 57 39" src="https://github.com/user-attachments/assets/1d537204-ccab-49eb-8a7e-f126b54655ea" />
+
 ## 4.0.0.2000005.1 - 4.0.0 alpha 20.5.1
 This release changes the Checking for root patches animation to fix the bug where suddenly it changes the text to show that there are/aren't root patches available. Now the animation looks like this:
 <img width="1600" height="900" alt="Bildschirmaufnahme 2026-12-02 um 21 09 21" src="https://github.com/user-attachments/assets/6bacc5bf-0feb-42b3-b44d-39d0a77eba99" />
