@@ -31,7 +31,7 @@ name: Check shipped OpenCore on T2 and non-T2 Macs
 #   is uploaded as an artifact; opencore-comment.yml (workflow_run, trusted)
 #   reads it as data and posts/updates the PR comment.
 #
-# Outside pull requests (push to main, releases, weekly, manual):
+# Outside pull requests (every push to main, releases, daily, manual):
 #   The result is kept in one tracking issue ("OpenCore check: ..."), updated on
 #   every run on main and every release, and closed automatically once nothing
 #   can panic or stop a Mac from booting anymore. A check that can't run at all
@@ -45,21 +45,14 @@ on:
   # forever). The "Decide what to check" step skips the expensive part instead.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # Every push to main, without a `paths` filter: the daily run and this keep
+  # the tracking issue current. Other branches are checked through their PRs.
   push:
     branches: [main]
-    paths:
-      - "bridgepatcher/**"
-      - "payloads/Config/**"
-      - "payloads/OpenCore/**"
-      - "payloads/Drivers/**"
-      - "requirements.txt"
-      - ".github/scripts/check_opencore.py"
-      - ".github/scripts/check_secure_boot_model.py"
-      - ".github/workflows/opencore-check.yml"
   release:
     types: [published]
   schedule:
-    - cron: "35 7 * * 1"   # Mondays 07:35 UTC
+    - cron: "35 7 * * *"   # daily, 07:35 UTC
   workflow_dispatch:
 
 permissions:
@@ -338,7 +331,7 @@ jobs:
               `${MARKER}\n` +
               (isRelease && failing ? `> [!CAUTION]\n> **Release \`${tag}\` is affected.** Consider pulling it or marking it as broken before people boot with its EFI.\n\n` : '') +
               `Automatic report of the OpenCore check on ${where}, [run](${runUrl}). ` +
-              `Updated on every push to \`main\` that touches the patcher or its payloads, every release and every Monday; ` +
+              `Updated on every push to \`main\`, every release and every day; ` +
               `closed automatically once nothing below can panic or stop a Mac from booting.\n\n` +
               `**What is tested:** the OpenCore BridgePatcher ships (\`payloads/OpenCore\`) against the EFI BridgePatcher builds ` +
               `for every supported T2 and non-T2 Mac. OpenCore's own config checker, \`ocvalidate\`, from the same release reads each ` +
