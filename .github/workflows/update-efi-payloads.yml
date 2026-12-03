@@ -1,0 +1,341 @@
+name: Update ACPI and drivers
+
+# Once a day, checks whether the SSDTs in payloads/ACPI and the UEFI drivers in
+# payloads/Drivers have a newer upstream copy and, if so, opens a PR that updates
+# them. It runs .github/scripts/update_efi_payloads.py, which compares every file
+# byte for byte with the project it comes from:
+#   - Dortania's payloads/ACPI and payloads/Drivers (SSDT-CPBG/DGPU/PCI and their
+#     .dsl sources, AMDGOP, NVGOP_GK, UsbBusDxe, FixPCIeLinkRate, diags)
+#   - acidanthera/OcBinaryData (ExFatDxeLegacy, apfs_aligned)
+#   - the RELEASE zip of the OpenCorePkg release constants.py ships
+#     (NvmExpressDxe, XhciDxe), so they always match the shipped OpenCore. The zip
+#     is only used when its SHA-256 matches the digest GitHub publishes.
+# A file is only replaced when upstream changed it after we did, so a newer copy
+# we took from somewhere else is kept (and reported) instead of downgraded. Every
+# new file passes a format check (x64 EFI image, SSDT with a matching length,
+# UTF-8 .dsl). Nothing is added or removed: files upstream added and files of ours
+# without a source are reported. See the script's docstring for details.
+#
+# These drivers and SSDTs are loaded by OpenCore, so a bad update can stop a Mac
+# from booting. That's why nothing is pushed to main: every update is a PR that a
+# maintainer tests on real hardware and merges by hand (no auto-merge).
+#
+# The update runs in a job that can only read the repository, since it downloads
+# files from other repositories. A second job applies the result, checks that it
+# only modifies existing files in payloads/ACPI and payloads/Drivers, and opens
+# the PR from a bot/update-efi-payloads-<hash> branch. The same update on a later
+# run reuses the open PR; a newer update replaces it, and an open bot PR is
+# closed once main has nothing left to update.
+#
+# PRs opened with GITHUB_TOKEN don't trigger other workflows, so the required
+# checks don't start by themselves. If the bot app of the update-user-agents
+# workflow is set up (variable UA_APP_ID, secret UA_APP_PRIVATE_KEY), its token is
+# used here as well and the checks start normally. Without it, close and reopen
+# the PR to start them.
+#
+# Anything that needs a maintainer (a source that couldn't be checked, a file we
+# changed after upstream, a file upstream added or dropped, ...) or a failed run is
+# kept in one tracking issue ("ACPI/driver update check needs attention"), updated
+# on every run and closed once a run is clean again.
+#
+# Run it by hand from the Actions tab ("Run workflow") to check right away.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"   # daily, 04:17 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: update-efi-payloads
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository_owner == 'bridgepatcher'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+      key: ${{ steps.diff.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Update ACPI and drivers
+        id: update
+        env:
+          # Read-only, only raises GitHub's API rate limit
+          GITHUB_TOKEN: ${{ github.token }}
+          BRIDGEPATCHER_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 -I .github/scripts/update_efi_payloads.py --summary "$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if grep -q '\[!WARNING\]' "$RUNNER_TEMP/summary.md"; then
+            echo "::warning::Some files need a maintainer, see the run summary."
+          fi
+
+      - name: Collect the changes
+        id: diff
+        run: |
+          git add -A -- payloads/ACPI payloads/Drivers
+          if git status --porcelain --untracked-files=all | grep -qv '^M  '; then
+            git status --short
+            echo "::error::update_efi_payloads.py changed something other than existing files in payloads/ACPI and payloads/Drivers."
+            exit 1
+          fi
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir "$RUNNER_TEMP/out"
+          git diff --cached --binary > "$RUNNER_TEMP/out/payloads.patch"
+          cp "$RUNNER_TEMP/summary.md" "$RUNNER_TEMP/out/summary.md"
+          # Files are copied byte for byte, so the patch itself identifies the update
+          key=$(shasum -a 256 "$RUNNER_TEMP/out/payloads.patch" | cut -c1-12)
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      # For the report job: the summary (if the script got that far) and whether it ran
+      - name: Save the check result
+        if: always()
+        env:
+          UPDATE_OUTCOME: ${{ steps.update.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          echo "$UPDATE_OUTCOME" > "$RUNNER_TEMP/result/outcome"
+          if [ -f "$RUNNER_TEMP/summary.md" ]; then cp "$RUNNER_TEMP/summary.md" "$RUNNER_TEMP/result/summary.md"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: efi-payload-check
+          path: ${{ runner.temp }}/result/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          name: efi-payload-update
+          path: ${{ runner.temp }}/out/
+          retention-days: 7
+
+  propose:
+    needs: update
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BASE: ${{ github.event.repository.default_branch }}
+      PREFIX: bot/update-efi-payloads-
+      GH_REPO: ${{ github.repository }}
+      HAS_APP: ${{ vars.UA_APP_ID != '' }}
+      CHANGED: ${{ needs.update.outputs.changed }}
+      KEY: ${{ needs.update.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The commit the update job started from, so the patch applies cleanly
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Create a token for the bot app
+        id: app-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.UA_APP_ID }}
+          private-key: ${{ secrets.UA_APP_PRIVATE_KEY }}
+
+      - uses: actions/download-artifact@v4
+        if: env.CHANGED == 'true'
+        with:
+          name: efi-payload-update
+          path: ${{ runner.temp }}/in
+
+      - name: Open a PR with the ACPI and driver updates
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+        run: |
+          git config core.hooksPath /dev/null
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          branch=""
+          if [ "$CHANGED" = true ]; then
+            case "$KEY" in
+              *[!0-9a-f]* | "") echo "::error::Unexpected update key '$KEY'."; exit 1 ;;
+            esac
+            branch="$PREFIX$KEY"
+
+            git apply --index "$RUNNER_TEMP/in/payloads.patch"
+            # The update job downloads files from other repositories, so only accept
+            # changes to existing SSDTs, their sources and drivers
+            outside=$(git diff --cached --name-status | grep -vE '^M[[:space:]]+payloads/(ACPI/[^/]+\.aml|ACPI/Source/[^/]+\.dsl|Drivers/[^/]+\.efi)$' || true)
+            if [ -n "$outside" ]; then
+              echo "::error::The update changes files it shouldn't touch:"
+              echo "$outside"
+              exit 1
+            fi
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -F - <<'EOF'
+          Update ACPI tables and UEFI drivers to their latest versions
+
+          Generated by the update-efi-payloads workflow.
+          EOF
+          fi
+
+          # Close bot PRs for any other (outdated) update
+          gh pr list --base "$BASE" --state open --json number,headRefName \
+            --jq ".[] | select(.headRefName | startswith(\"$PREFIX\")) | \"\(.number) \(.headRefName)\"" |
+          while read -r old old_branch; do
+            [ "$old_branch" = "$branch" ] && continue
+            if [ -n "$branch" ]; then
+              msg="Superseded by a newer ACPI/driver update. / Durch eine neuere ACPI-/Treiber-Aktualisierung ersetzt."
+            else
+              msg="✅ All ACPI tables and drivers on \`$BASE\` are up to date. Closing. / Alle ACPI-Tabellen und Treiber auf \`$BASE\` sind aktuell. Wird geschlossen."
+            fi
+            gh pr close "$old" --comment "$msg" > /dev/null
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$old_branch" > /dev/null 2>&1 \
+              || echo "::warning::Closed #$old but couldn't delete its branch $old_branch - delete it by hand."
+            echo "Closed outdated PR #$old."
+          done
+
+          if [ -z "$branch" ]; then
+            echo "All ACPI tables and drivers on $BASE are up to date."
+            exit 0
+          fi
+
+          pr=$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            echo "This update is already proposed in #$pr."
+            exit 0
+          fi
+
+          # The branch may already exist from an earlier run whose PR couldn't be created.
+          # Reuse it then - pushing a new commit there would be a force push.
+          if git ls-remote --exit-code -q "$remote" "refs/heads/$branch" > /dev/null; then
+            echo "Branch $branch already exists, reusing it."
+          else
+            git push -q "$remote" "HEAD:refs/heads/$branch"
+            echo "Pushed $(git rev-parse --short HEAD) to $branch."
+          fi
+
+          {
+            echo "<!-- update-efi-payloads -->"
+            cat "$RUNNER_TEMP/in/summary.md"
+            echo
+            echo "> [!IMPORTANT]"
+            echo "> These SSDTs and UEFI drivers are loaded by OpenCore and can stop a Mac from booting. Build an EFI with this branch and test it on real hardware (T2 and non-T2, ideally a Mac that uses the updated file) before merging. This PR is never merged automatically."
+            echo
+            echo "Files were copied byte for byte from the upstream commit or release linked above; the OpenCorePkg zip was only used when its SHA-256 matched the digest GitHub publishes for the asset."
+            echo
+            echo "Opened by the daily update-efi-payloads run. It's closed automatically when a newer update replaces it or \`$BASE\` is already up to date."
+            echo
+            echo "<details><summary>Deutsch</summary>"
+            echo
+            echo "Automatische Aktualisierung der SSDTs in payloads/ACPI und der UEFI-Treiber in payloads/Drivers auf die neuesten Upstream-Versionen. Sie werden von OpenCore geladen und können einen Mac am Starten hindern: bitte vor dem Mergen eine EFI mit diesem Branch bauen und auf echter Hardware (T2 und ohne T2) testen. Der PR wird nie automatisch gemergt und automatisch geschlossen, wenn eine neuere Aktualisierung ihn ersetzt oder \`$BASE\` schon aktuell ist."
+            echo "</details>"
+          } > "$RUNNER_TEMP/pr.md"
+
+          # With GITHUB_TOKEN this needs "Allow GitHub Actions to create and approve
+          # pull requests" enabled for the organization AND the repository.
+          if ! url=$(gh pr create --head "$branch" --base "$BASE" \
+                       --title "Update ACPI tables and drivers" --body-file "$RUNNER_TEMP/pr.md" 2>"$RUNNER_TEMP/pr_err.txt"); then
+            cat "$RUNNER_TEMP/pr_err.txt"
+            compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...$branch?expand=1"
+            echo "::error::Couldn't create the PR (is 'Allow GitHub Actions to create and approve pull requests' enabled in the org and repo settings?). The update is on $branch - open the PR manually: $compare"
+            exit 1
+          fi
+          echo "Opened PR ${url##*/}."
+
+          if [ "$HAS_APP" != true ]; then
+            echo "::warning::UA_APP_ID isn't set, so the required checks won't start on ${url##*/} by themselves (PRs opened with GITHUB_TOKEN don't trigger workflows). Close and reopen the PR to start them, or set up the app."
+          fi
+
+  # Keeps whatever needs a maintainer in one tracking issue
+  report:
+    needs: update
+    if: >-
+      always() && needs.update.result != 'skipped' && needs.update.result != 'cancelled' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: efi-payload-check
+          path: ${{ runner.temp }}/result
+
+      - name: Update tracking issue
+        uses: actions/github-script@v8
+        env:
+          UPDATE_RESULT: ${{ needs.update.result }}
+        with:
+          script: |
+            const fs = require('fs');
+            const MARKER = '<!-- update-efi-payloads-report -->';
+            const TITLE = 'ACPI/driver update check needs attention';
+            const { owner, repo } = context.repo;
+            const dir = `${process.env.RUNNER_TEMP}/result`;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const read = f => { try { return fs.readFileSync(`${dir}/${f}`, 'utf8').trim(); } catch { return null; } };
+
+            const outcome = read('outcome') || 'unknown';
+            const summary = read('summary.md');
+            const failed = process.env.UPDATE_RESULT !== 'success' || outcome !== 'success' || summary === null;
+            // The summary contains file names from other repositories: keep only its
+            // warnings, without mentions
+            const warnings = (summary || '').split('\n')
+              .filter(l => l.startsWith('> ') && !l.startsWith('> [!') && l !== '> Needs a maintainer:')
+              .map(l => l.slice(2).replace(/@/g, '@​').slice(0, 1000));
+
+            // Only our own issue - anybody can paste the marker into an issue
+            const issues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'all', creator: 'github-actions[bot]', per_page: 100 });
+            const ours = issues.filter(i => !i.pull_request && i.body && i.body.includes(MARKER));
+            const existing = ours.find(i => i.state === 'open') || ours[0];
+
+            if (!failed && !warnings.length) {
+              if (existing && existing.state === 'open') {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
+                  `✅ The ACPI/driver update check has nothing left that needs a maintainer ([run](${runUrl})). Closing.\n\n` +
+                  `✅ Der ACPI-/Treiber-Update-Check hat nichts mehr, das einen Maintainer braucht. Wird geschlossen.` });
+                await github.rest.issues.update({ owner, repo, issue_number: existing.number, state: 'closed', state_reason: 'completed' });
+              }
+              return;
+            }
+
+            let body =
+              `${MARKER}\n` +
+              `Automatic report of the daily update-efi-payloads run ([run](${runUrl})). ` +
+              `Updated on every run and closed automatically once a run is clean.\n\n` +
+              `<details><summary>Deutsch</summary>\n\n` +
+              `Automatischer Bericht des täglichen update-efi-payloads-Laufs (payloads/ACPI und payloads/Drivers). Wird bei jedem Lauf ` +
+              `aktualisiert und automatisch geschlossen, sobald ein Lauf nichts mehr findet. Fehlgeschlagen = nichts wurde geprüft; ` +
+              `Warnungen = eine Datei braucht einen Menschen (Quelle nicht erreichbar, bei uns neuer als upstream, upstream neu hinzugekommen oder entfernt, ...).\n</details>\n\n`;
+            if (failed) {
+              body += `## ❌ The check failed\n\nThe update script stopped (${outcome}), so nothing was checked and no update PR was opened. ` +
+                      `See the [run log](${runUrl}).\n\n`;
+            }
+            if (warnings.length) {
+              body += `## ⚠️ ${warnings.length} item(s) need a maintainer\n\n` + warnings.map(w => `- ${w}`).join('\n') + `\n`;
+            }
+
+            if (existing) {
+              if (existing.body === body && existing.state === 'open') return;
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, title: TITLE, body, state: 'open' });
+              if (existing.state !== 'open') {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body: `Reopened: the ACPI/driver update check needs attention again ([run](${runUrl})).` });
+              }
+            } else {
+              await github.rest.issues.create({ owner, repo, title: TITLE, body });
+            }
