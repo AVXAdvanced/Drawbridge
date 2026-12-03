@@ -24,6 +24,11 @@ anywhere (off macOS with the pyobjc/wx stubs shared with check_secure_boot_model
               efi:drivers   every enabled UEFI > Drivers entry is in the built
                             EFI and is a PE image for the same CPU as
                             OpenCore.efi - OpenCore can't load it otherwise.
+              opencore:code known bugs in OpenCore's own code (OPENCORE_CODE_BUGS):
+                            if the shipped OpenCore still has the code (its
+                            DEBUG build carries that code's log line), every
+                            enabled kext in the built EFI that runs into it.
+                            ocvalidate can't see these, the config is valid.
   validate  macOS. Runs the shipped payloads/OpenCore/ocvalidate on each kept
             config.plist:
               ocvalidate    every finding, resolved to the entry it is about
@@ -77,6 +82,7 @@ import subprocess
 import sys
 import tempfile
 import types
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -207,12 +213,81 @@ UNKNOWN_MODEL_RE = re.compile(r"PlatformInfo->Generic->SystemProductName has unk
 PLATFORM_UPDATES = {"UpdateDataHub": "DataHub (board-id, SMC data)", "UpdateNVRAM": "NVRAM (BID, firmware features)",
                     "UpdateSMBIOS": "SMBIOS"}
 
+CHECK_LABELS = {"ocvalidate": "ocvalidate", "efi:drivers": "Built EFI", "opencore:code": "Shipped OpenCore code"}
 IMAGE_FILE_MACHINE = {0x014C: "IA32", 0x8664: "X64", 0xAA64: "AARCH64"}
+
+# Bugs in OpenCore's own code that a valid config.plist still runs into.
+#   code        a log line only the buggy code has. OpenCore-DEBUG.efi keeps it
+#               (RELEASE drops the DEBUG_INFO strings, the code is the same), so
+#               the bug is in the shipped OpenCore as long as the line is there.
+#   dependency  an injected kext with this in OSBundleLibraries runs into it ...
+#   min_darwin  ... when OpenCore injects it into this kernel or newer
+OPENCORE_CODE_BUGS = [
+    {
+        # Added by acidanthera/OpenCorePkg@34c9db6aa80a, fixed by @dd5dc220acd0 and removed by
+        # @8d8d690 (OpenCore 1.0.9). dd5dc220 alone keeps the line in a fixed place - nothing ships that.
+        "code": b"not in Boot KC, using kernel stub for symbol-only deps",
+        "dependency": "com.apple.iokit.IOHIDSystem",
+        "min_darwin": 20,  # kernel collections, macOS 11+
+        "risk": KERNEL_PANIC,
+        "cause": ("The shipped OpenCore {version} links kexts into macOS 11+ kernel collections with a regression "
+                  "in OcAppleKernelLib (InternalCachedPrelinkedKext): for a library the kext lists in "
+                  "OSBundleLibraries that isn't in the Boot KC, it returns a stub of the kernel instead of "
+                  "nothing. com.apple.iokit.IOHIDSystem is such a plist-only library, and OpenCore normally "
+                  "links it to com.apple.iokit.IOHIDFamily instead - but the stub comes first, so that fallback "
+                  "never runs. The kext is linked without IOHIDFamily, whose classes its keyboard and button "
+                  "drivers are built on: it fails to link or loads with those symbols resolved to zero. "
+                  "Reported as a hang at the Apple logo on a MacBookPro11,1 with OpenCore 1.0.8 and gone with "
+                  "1.0.7 (Issue #218). Fixed upstream in acidanthera/OpenCorePkg dd5dc220 and 8d8d690 "
+                  "(OpenCore 1.0.9), which bridgepatcher/OpenCorePkg has on master: shipping an OpenCore "
+                  "built from there fixes it."),
+    },
+]
 
 
 # ----------------------------------------------------------------------------
 # build - runs the EFI builder, any OS
 # ----------------------------------------------------------------------------
+
+def _darwin_major(version: str):
+    """22 for a MinKernel/MaxKernel of "22.0.0", None for "" (no limit)."""
+    major = str(version or "").split(".")[0]
+    return int(major) if major.isdigit() else None
+
+
+def _shipped_code_bugs(root: Path) -> list:
+    """The OPENCORE_CODE_BUGS the shipped OpenCore still has, read from its DEBUG build."""
+    package = root / "payloads" / "OpenCore" / "OpenCore-DEBUG.zip"
+    with zipfile.ZipFile(package) as zf:
+        names = [n for n in zf.namelist() if n.endswith("EFI/OC/OpenCore.efi") and "__MACOSX" not in n]
+        if len(names) != 1:
+            raise ValueError(f"{package.name} has {len(names)} EFI/OC/OpenCore.efi, expected 1")
+        code = zf.read(names[0])
+    return [bug for bug in OPENCORE_CODE_BUGS if bug["code"] in code]
+
+
+def _check_code_bugs(oc_folder: Path, config: dict, bugs: list, version: str) -> list:
+    """opencore:code findings for one built EFI: (subject, detail, risk, cause)."""
+    import plistlib
+
+    found = []
+    for entry in config.get("Kernel", {}).get("Add", []):
+        if not entry.get("Enabled") or not entry.get("BundlePath"):
+            continue
+        info = oc_folder / "Kexts" / entry["BundlePath"] / (entry.get("PlistPath") or "Contents/Info.plist")
+        if not info.is_file():
+            continue  # ocvalidate and the builder's own kext check cover missing kexts
+        with info.open("rb") as f:
+            libraries = plistlib.load(f).get("OSBundleLibraries", {})
+        max_darwin = _darwin_major(entry.get("MaxKernel"))
+        for bug in bugs:
+            if bug["dependency"] not in libraries or (max_darwin is not None and max_darwin < bug["min_darwin"]):
+                continue
+            found.append((f"Kernel > Add > {entry['BundlePath']}",
+                          (f"links against {bug['dependency']}, injected from Darwin "
+                           f"{entry.get('MinKernel') or 'any'} to {entry.get('MaxKernel') or 'any'}"),
+                          bug["risk"], bug["cause"].format(version=version)))
+    return found
 
 def _pe_machine(path: Path):
     """Machine type of a PE image, or None if the file isn't one."""
@@ -286,6 +361,7 @@ def run_build(root: Path, out: Path) -> dict:
     c.computer = copy.deepcopy(example_data.iMac.iMac201_Stock)
     c.detected_os = os_data.os_data.tahoe
     manifest["opencore_version"] = c.opencore_version
+    code_bugs = _shipped_code_bugs(root)
 
     def keep_config(args, **kwargs):
         """Stands in for running ocvalidate: keeps the config.plist for the validate step."""
@@ -301,10 +377,13 @@ def run_build(root: Path, out: Path) -> dict:
         record = {"file": name, "model": model, "t2": model in t2_models, "scenario": scenario,
                   "opencore_package": c.opencore_zip_name}
         manifest["scenarios"].append(record)
-        for subject, detail, risk, cause in _check_drivers(config_path.parent, config):
-            manifest["findings"].append({"check": "efi:drivers", "subject": subject, "detail": detail,
-                                         "risk": risk, "cause": cause, "model": model, "t2": record["t2"],
-                                         "scenario": scenario})
+        for check, found in (("efi:drivers", _check_drivers(config_path.parent, config)),
+                             ("opencore:code", _check_code_bugs(config_path.parent, config, code_bugs,
+                                                                c.opencore_version))):
+            for subject, detail, risk, cause in found:
+                manifest["findings"].append({"check": check, "subject": subject, "detail": detail,
+                                             "risk": risk, "cause": cause, "model": model, "t2": record["t2"],
+                                             "scenario": scenario})
         return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"")
 
     real_build = validation.build.BuildOpenCore
@@ -577,7 +656,7 @@ def write_issue(path: str, result: dict, groups: list) -> None:
         lines += [f"## ❌ {len(failing)} way(s) the EFI can panic or stop a Mac from booting", ""]
         for number, g in enumerate(failing, 1):
             lines += [f"### {number}. {_md(g['subject'])} - {RISK_LABELS[g['risk']]}", "",
-                      f"**{'ocvalidate' if g['check'] == 'ocvalidate' else 'Built EFI'} says:** {_code(g['detail'])}", "",
+                      f"**{CHECK_LABELS.get(g['check'], 'Built EFI')} says:** {_code(g['detail'])}", "",
                       f"**What causes it:** {_md(g['cause'], 2000)}", "",
                       f"**T2 Macs affected:** {_macs(g['t2'], n_t2)}  ",
                       f"**Non-T2 Macs affected:** {_macs(g['non_t2'], n_non_t2)}  ",
@@ -639,7 +718,7 @@ def main() -> int:
             parser.error("build needs --out")
         out = Path(args.out).resolve()
         manifest = run_build(Path(args.root).resolve(), out)
-        print(f"Built {len(manifest['scenarios'])} configs, {len(manifest['findings'])} efi:drivers finding(s)")
+        print(f"Built {len(manifest['scenarios'])} configs, {len(manifest['findings'])} efi:drivers/opencore:code finding(s)")
         if manifest["fatal"]:
             print(f"could not run: {manifest['fatal']}", file=sys.stderr)
             return 2

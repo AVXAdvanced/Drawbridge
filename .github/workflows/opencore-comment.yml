@@ -110,7 +110,7 @@ jobs:
             };
             const explain = (g, n) =>
               `##### ${n}. ${esc(g.subject)} - ${FAILING[g.risk]}\n\n` +
-              `**${g.check === 'efi:drivers' ? 'Built EFI' : 'ocvalidate'} says:** <code>${esc(g.detail)}</code>\n\n` +
+              `**${({'efi:drivers': 'Built EFI', 'opencore:code': 'Shipped OpenCore code'})[g.check] || 'ocvalidate'} says:** <code>${esc(g.detail)}</code>\n\n` +
               `**What causes it:** ${esc(g.cause, 2000)}\n\n` +
               `**T2 Macs affected:** ${macs(g.t2)}  \n` +
               `**Non-T2 Macs affected:** ${macs(g.non_t2)}  \n` +
@@ -135,10 +135,10 @@ jobs:
                 `Meist bricht der PR \`efi_builder\`, \`support/validation.py\` oder einen benötigten Import, oder \`payloads/OpenCore/ocvalidate\` passt nicht zur OpenCore-Version in \`constants.py\`. Details im Workflow-Log.`;
             } else if (added.length) {
               headline = `### 🛑 This PR adds ${added.length} way(s) the shipped OpenCore can panic or stop Macs from booting`;
-              intro = `With this PR (at ${short}), OpenCore's own config checker finds ${failing.length} problem(s) in the EFI BridgePatcher builds that can end in a kernel panic or a Mac that doesn't boot. ` +
+              intro = `With this PR (at ${short}), OpenCore's own config checker and the known bugs in the shipped OpenCore's code give ${failing.length} problem(s) in the EFI BridgePatcher builds that can end in a kernel panic or a Mac that doesn't boot. ` +
                 `**${added.length} of them are new in this PR** and fail this check` + (known.length ? `; ${known.length} are already on \`main\`.` : '.') +
                 ` Each one below says what causes it and which T2 and non-T2 Macs it hits.`;
-              introDe = `Mit diesem PR (bei ${short}) findet OpenCores eigener Config-Checker ${failing.length} Probleme im EFI, die in einer Kernel Panic oder einem Mac enden können, der nicht startet. ` +
+              introDe = `Mit diesem PR (bei ${short}) ergeben OpenCores eigener Config-Checker und bekannte Fehler im Code des ausgelieferten OpenCore ${failing.length} Probleme im EFI, die in einer Kernel Panic oder einem Mac enden können, der nicht startet. ` +
                 `**${added.length} davon führt dieser PR neu ein** (der Check schlägt fehl)` + (known.length ? `, ${known.length} bestehen schon auf \`main\`.` : '.') +
                 ` Zu jedem steht unten, was ihn verursacht und welche T2- und Nicht-T2-Macs betroffen sind.`;
             } else if (known.length) {
@@ -171,7 +171,7 @@ jobs:
               body += `\n\n<details><summary>${otherNew.length} other new finding(s): OpenCore misreads a setting, macOS still boots</summary>\n\n${rows(otherNew)}\n</details>`;
             }
             if (failing.length) {
-              body += `\n\n<sub>Tested with the OpenCore in \`payloads/OpenCore\` and its \`ocvalidate\` on the EFI built for every supported Mac. ` +
+              body += `\n\n<sub>Tested with the OpenCore in \`payloads/OpenCore\` and its \`ocvalidate\` on the EFI built for every supported Mac, plus known bugs in that OpenCore's code. ` +
                 `A kernel panic finding is about what OpenCore is told to inject into or patch in the kernel - no real Mac was booted.</sub>`;
             }
             body += `\n\n<details><summary>Deutsch</summary>\n\n${introDe}\n\nDieser Kommentar aktualisiert sich bei jedem Push automatisch.\n</details>`;

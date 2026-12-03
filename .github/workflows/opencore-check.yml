@@ -11,7 +11,9 @@ name: Check shipped OpenCore on T2 and non-T2 Macs
 #                      (support/validation.py: every supported model, the
 #                      hardware dumps, default settings and every option on)
 #                      with the real EFI builder, keeps each config.plist and
-#                      checks that every enabled UEFI driver is in the built EFI.
+#                      checks that every enabled UEFI driver is in the built EFI
+#                      and which kexts run into known bugs in the shipped
+#                      OpenCore's code (check_opencore.py OPENCORE_CODE_BUGS).
 #   validate  (macOS)  runs the shipped payloads/OpenCore/ocvalidate - OpenCore's
 #                      own config checker, a macOS binary from the same release
 #                      as the shipped OpenCore.efi - on each config.plist, maps
@@ -54,6 +56,7 @@ on:
       - "payloads/Config/**"
       - "payloads/OpenCore/**"
       - "payloads/Drivers/**"
+      - "payloads/Kexts/**"
       - "requirements.txt"
       - ".github/scripts/check_opencore.py"
       - ".github/scripts/check_secure_boot_model.py"
@@ -104,12 +107,12 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          relevant=$(printf '%s\n' "$files" | grep -E '^(bridgepatcher/|payloads/(Config|OpenCore|Drivers)/|requirements\.txt$|\.github/scripts/check_opencore\.py$|\.github/scripts/check_secure_boot_model\.py$|\.github/workflows/opencore-check\.yml$)' || true)
+          relevant=$(printf '%s\n' "$files" | grep -E '^(bridgepatcher/|payloads/(Config|OpenCore|Drivers|Kexts)/|requirements\.txt$|\.github/scripts/check_opencore\.py$|\.github/scripts/check_secure_boot_model\.py$|\.github/workflows/opencore-check\.yml$)' || true)
           if [ -n "$relevant" ]; then
             echo "Relevant changes:"; printf '  %s\n' $relevant
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "This PR doesn't change the patcher, payloads/Config, payloads/OpenCore, payloads/Drivers or the check - nothing to check"
+            echo "This PR doesn't change the patcher, payloads/Config, payloads/OpenCore, payloads/Drivers, payloads/Kexts or the check - nothing to check"
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -123,7 +126,7 @@ jobs:
           {
             echo "## Shipped OpenCore on T2 and non-T2 Macs"
             echo ""
-            echo "✅ This PR doesn't change the patcher, \`payloads/Config\`, \`payloads/OpenCore\`, \`payloads/Drivers\` or the check - nothing to check."
+            echo "✅ This PR doesn't change the patcher, \`payloads/Config\`, \`payloads/OpenCore\`, \`payloads/Drivers\`, \`payloads/Kexts\` or the check - nothing to check."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload result
@@ -342,12 +345,12 @@ jobs:
               `closed automatically once nothing below can panic or stop a Mac from booting.\n\n` +
               `**What is tested:** the OpenCore BridgePatcher ships (\`payloads/OpenCore\`) against the EFI BridgePatcher builds ` +
               `for every supported T2 and non-T2 Mac. OpenCore's own config checker, \`ocvalidate\`, from the same release reads each ` +
-              `\`config.plist\`; every finding is explained below with what it does at boot and which Macs it affects. ` +
+              `\`config.plist\`, and every kext in the built EFI is checked against known bugs in the shipped OpenCore's code; every finding is explained below with what it does at boot and which Macs it affects. ` +
               `Kernel panic findings are about what OpenCore is told to inject into or patch in the kernel - no real Mac was booted.\n\n` +
               `<details><summary>Deutsch</summary>\n\n` +
               `Automatischer Bericht des OpenCore-Checks auf ${where}. Getestet wird das ausgelieferte OpenCore (\`payloads/OpenCore\`) ` +
               `mit dem EFI, das BridgePatcher für jeden unterstützten T2- und Nicht-T2-Mac baut: \`ocvalidate\` aus demselben ` +
-              `OpenCore-Release prüft jede \`config.plist\`. Jeder Fund unten erklärt, was er beim Start bewirkt (Kernel Panic ` +
+              `OpenCore-Release prüft jede \`config.plist\`, und jeder Kext im gebauten EFI wird gegen bekannte Fehler im Code des ausgelieferten OpenCore geprüft. Jeder Fund unten erklärt, was er beim Start bewirkt (Kernel Panic ` +
               `oder kein Start) und welche Macs betroffen sind. Wird automatisch geschlossen, sobald nichts mehr davon zutrifft.\n` +
               (isRelease && failing ? `\n**Release \`${tag}\` ist betroffen** - ggf. zurückziehen oder als defekt markieren.\n` : '') +
               `</details>\n\n`;
