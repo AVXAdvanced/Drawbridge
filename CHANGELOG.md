@@ -6,6 +6,8 @@ This release:
 
 MacBook5,1, MacBook5,2, MacBook6,1, MacBook7,1, MacBookAir2,1, MacBookAir3,1, MacBookAir3,2, MacBookAir4,1, MacBookAir4,2, MacBookAir5,1, MacBookAir5,2, MacBookAir6,1, MacBookAir6,2, MacBookAir7,1, MacBookAir7,2, MacBookPro4,1, MacBookPro5,1, MacBookPro5,2, MacBookPro5,3, MacBookPro5,4, MacBookPro5,5, MacBookPro6,1, MacBookPro6,2, MacBookPro7,1, MacBookPro8,1, MacBookPro8,2, MacBookPro8,3, MacBookPro9,1, MacBookPro9,2, MacBookPro10,1, MacBookPro10,2, MacBookPro11,1, MacBookPro11,2, MacBookPro11,3
 
+No T1 or T2 Macs are affected by this issue.
+
 - updates Python from 3.13.16 to 3.13.17
 
 ## 4.0.0.2000005.2 - 4.0.0 alpha 20.5.2
