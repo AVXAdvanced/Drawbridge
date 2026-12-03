@@ -25,9 +25,10 @@ permissions: {}
 
 jobs:
   comment:
+    # Cancelled runs too: when GitHub gives up a macOS job for want of a runner, the run
+    # ends "cancelled" even if a fallback job on another macOS image produced the result
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.conclusion != 'skipped'
     runs-on: ubuntu-latest
     permissions:
@@ -89,6 +90,7 @@ jobs:
             let result = null;
             try { result = JSON.parse(fs.readFileSync(`${dir}/result.json`, 'utf8')); } catch {}
             if (!result && run.conclusion === 'success') return;   // nothing ran, nothing to say
+            if (!result && run.conclusion === 'cancelled') return; // superseded by a newer push, or no macOS runner at all
 
             const arr = v => Array.isArray(v) ? v : [];
             const esc = (s, max = 600) => String(s ?? '').replace(/[|`<>\[\]\\*_#]/g, c => '&#' + c.charCodeAt(0) + ';')

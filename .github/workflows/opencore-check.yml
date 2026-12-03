@@ -197,15 +197,21 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  # ocvalidate in payloads/OpenCore is a macOS binary (universal: arm64 and x86_64).
+  # GitHub sometimes can't get a macOS runner and gives the job up after 15 minutes
+  # ("abandoned"). The validate-* jobs below then try other macOS images, arm64
+  # first, then Intel - like bridgepatcher/OpenCorePkg's build. Each only runs if
+  # no earlier one ran at all: a validate job that ran and failed is a real result.
   validate:
     needs: build
     if: always() && needs.build.result != 'cancelled' && needs.build.outputs.run == 'true'
-    # ocvalidate in payloads/OpenCore is a macOS binary
     runs-on: macos-latest
     timeout-minutes: 30
-    permissions:
+    permissions: &validate-permissions
       contents: read
-    steps:
+    outputs: &validate-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+    steps: &validate-steps
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
@@ -266,6 +272,12 @@ jobs:
           path: ${{ runner.temp }}/opencore-result/
           retention-days: 1
           if-no-files-found: ignore
+          overwrite: true
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
 
       - name: Fail if the shipped OpenCore can panic or stop a Mac from booting
         if: steps.check.outputs.rc != '0'
@@ -279,13 +291,52 @@ jobs:
           fi
           exit 1
 
+  validate-26:
+    needs: [build, validate]
+    if: &validate-fallback >-
+      always() && needs.build.result == 'success' && needs.build.outputs.run == 'true' &&
+      !contains(needs.*.outputs.ran, 'true') && !contains(needs.*.result, 'cancelled')
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions: *validate-permissions
+    outputs: *validate-outputs
+    steps: *validate-steps
+
+  validate-15:
+    needs: [build, validate, validate-26]
+    if: *validate-fallback
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions: *validate-permissions
+    outputs: *validate-outputs
+    steps: *validate-steps
+
+  validate-26-intel:
+    needs: [build, validate, validate-26, validate-15]
+    if: *validate-fallback
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    permissions: *validate-permissions
+    outputs: *validate-outputs
+    steps: *validate-steps
+
+  validate-15-intel:
+    needs: [build, validate, validate-26, validate-15, validate-26-intel]
+    if: *validate-fallback
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    permissions: *validate-permissions
+    outputs: *validate-outputs
+    steps: *validate-steps
+
   # Outside PRs: keep the result in one tracking issue (main and releases only;
   # elsewhere the job summary is the only report).
   report:
-    needs: [build, validate]
-    # !cancelled(): a run superseded by a newer push reports nothing - the newer one does
+    needs: [build, validate, validate-26, validate-15, validate-26-intel, validate-15-intel]
+    # A run superseded by a newer push (a cancelled job) reports nothing - the newer one does.
+    # always(), not !cancelled(): a job GitHub gave up on for want of a runner must still be reported.
     if: >-
-      !cancelled() && needs.validate.result != 'skipped' && needs.validate.result != 'cancelled' &&
+      always() && !contains(needs.*.result, 'cancelled') && needs.build.outputs.run == 'true' &&
       github.event_name != 'pull_request' &&
       (github.ref == 'refs/heads/main' || github.event_name == 'release')
     runs-on: ubuntu-latest
@@ -301,8 +352,7 @@ jobs:
       - name: Update tracking issue
         uses: actions/github-script@v8
         env:
-          CHECK_RESULT: ${{ needs.validate.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
+          JOB_RESULTS: ${{ toJSON(needs) }}
         with:
           script: |
             const fs = require('fs');
@@ -321,7 +371,13 @@ jobs:
             let result = null, findings = '';
             try { result = JSON.parse(fs.readFileSync(`${dir}/result.json`, 'utf8')); } catch {}
             try { findings = fs.readFileSync(`${dir}/issue.md`, 'utf8'); } catch {}
-            const fatal = !result ? `no result was produced (build job: ${process.env.BUILD_RESULT}, validate job: ${process.env.CHECK_RESULT})` : result.fatal;
+            const jobs = JSON.parse(process.env.JOB_RESULTS || '{}');
+            const validateJobs = Object.entries(jobs).filter(([name]) => name.startsWith('validate'));
+            const noRunner = validateJobs.length > 0 && validateJobs.every(([, j]) => !(j.outputs && j.outputs.ran === 'true'));
+            const jobList = Object.entries(jobs).map(([name, j]) => `${name}: ${j.result}`).join(', ');
+            const fatal = result ? result.fatal
+              : noRunner ? `GitHub found no macOS runner for ocvalidate on any of the macOS images tried (${jobList})`
+              : `no result was produced (${jobList})`;
             const failing = result ? (+result.failing || 0) : 0;
 
             // Only our own issue - anybody can paste the marker into an issue
@@ -330,7 +386,7 @@ jobs:
             const existing = ours.find(i => i.state === 'open') || ours[0];
 
             // A run that couldn't test anything keeps the last report: say so in a comment instead
-            if (fatal && !findings && existing && existing.state === 'open') {
+            if (fatal && !findings && existing && existing.state === 'open' && !existing.body.includes('## ❌ The check could not run')) {
               await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
                 `⚠️ ${where}: the check could not run, so the report above is from an earlier commit ([run](${runUrl})):\n\n` +
                 `\`${String(fatal).replace(/`/g, "'").slice(0, 500)}\`\n\n` +
