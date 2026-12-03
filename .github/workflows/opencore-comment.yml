@@ -91,8 +91,8 @@ jobs:
             if (!result && run.conclusion === 'success') return;   // nothing ran, nothing to say
 
             const arr = v => Array.isArray(v) ? v : [];
-            const esc = s => String(s ?? '').replace(/[|`<>\[\]\\*_#]/g, c => '&#' + c.charCodeAt(0) + ';')
-                                            .replace(/@/g, '@\u200b').replace(/\s+/g, ' ').slice(0, 600);
+            const esc = (s, max = 600) => String(s ?? '').replace(/[|`<>\[\]\\*_#]/g, c => '&#' + c.charCodeAt(0) + ';')
+                                            .replace(/@/g, '@\u200b').replace(/\s+/g, ' ').slice(0, max);
             const FAILING = { 'kernel-panic': 'kernel panic risk', 'no-boot': 'can stop the Mac from booting' };
             const fatal = !result ? 'no result was produced' : (result.fatal ? String(result.fatal) : null);
             const groups = result ? arr(result.groups) : [];
@@ -111,7 +111,7 @@ jobs:
             const explain = (g, n) =>
               `##### ${n}. ${esc(g.subject)} - ${FAILING[g.risk]}\n\n` +
               `**${g.check === 'efi:drivers' ? 'Built EFI' : 'ocvalidate'} says:** <code>${esc(g.detail)}</code>\n\n` +
-              `**What causes it:** ${esc(g.cause)}\n\n` +
+              `**What causes it:** ${esc(g.cause, 2000)}\n\n` +
               `**T2 Macs affected:** ${macs(g.t2)}  \n` +
               `**Non-T2 Macs affected:** ${macs(g.non_t2)}  \n` +
               `**Scenarios:** ${arr(g.scenarios).map(esc).join('; ')}`;

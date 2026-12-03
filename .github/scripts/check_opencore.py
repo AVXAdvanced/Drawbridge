@@ -199,6 +199,13 @@ VERSION_RE = re.compile(r"only compatible with OpenCore version ([0-9.]+)")
 # "Kernel->Add: Lilu.kext is duplicated at Index 3 and 5!" (OcValidateLib's StringIsDuplicated)
 DUPLICATE_RE = re.compile(r"^(" + "|".join(SECTIONS) + r")->(\w+): (.*) is duplicated")
 UNKNOWN_KEY_RE = re.compile(r"^OCS: No (?:schema for (\S+)|serialized key) at \d+ index, context <([^>]*)>")
+# A key OpenCore knows that config.plist doesn't set (OcSerializeLib, DEBUG builds and ocvalidate)
+MISSING_KEY_RE = re.compile(r"^OCS: Missing key (\S+), context <([^>]*)>")
+# With PlatformInfo > Automatic, OpenCore looks Generic > SystemProductName up in its
+# model database and falls back to the first entry when it isn't there (GetMacInfo)
+UNKNOWN_MODEL_RE = re.compile(r"PlatformInfo->Generic->SystemProductName has unknown model set")
+PLATFORM_UPDATES = {"UpdateDataHub": "DataHub (board-id, SMC data)", "UpdateNVRAM": "NVRAM (BID, firmware features)",
+                    "UpdateSMBIOS": "SMBIOS"}
 
 IMAGE_FILE_MACHINE = {0x014C: "IA32", 0x8664: "X64", 0xAA64: "AARCH64"}
 
@@ -356,12 +363,16 @@ def _entry_name(config: dict, section: str, key: str, index: int):
     return None
 
 
-def _locate_key(config: dict, key: str, context: str):
-    """Where an unknown key OpenCore reported under <context> sits, e.g. ('Kernel', 'Kernel > Quirks > Foo')."""
+def _locate_key(config: dict, key: str, context: str, missing: bool = False):
+    """Where a key OpenCore reported under <context> sits, e.g. ('Kernel', 'Kernel > Quirks > Foo').
+    For a missing key the first section with a <context> is taken, as the key isn't there to match."""
     if context in config and isinstance(config[context], dict):
         return context, f"{context} > {key}" if key else context
     for section, body in config.items():
-        if isinstance(body, dict) and isinstance(body.get(context), dict) and (not key or key in body[context]):
+        if not isinstance(body, dict) or context not in body:
+            continue
+        entries = body[context] if isinstance(body[context], list) else [body[context]]
+        if not key or any(isinstance(e, dict) and key in e for e in entries) or missing:
             return section, f"{section} > {context}" + (f" > {key}" if key else "")
     return None, f"<{context}>" + (f" > {key}" if key else "")
 
@@ -378,6 +389,32 @@ def _classify(line: str, config: dict, version: str) -> dict:
             cause += (" BridgePatcher sets it because the Mac needs it, so the kext, patch or quirk it stands for "
                       "is silently missing at boot - the config template and the shipped OpenCore are out of sync.")
         return {"subject": where, "detail": line, "risk": risk, "cause": cause}
+
+    missing = MISSING_KEY_RE.match(line)
+    if missing:
+        _, where = _locate_key(config, missing.group(1), missing.group(2), missing=True)
+        return {"subject": where, "detail": line, "risk": CONFIG,
+                "cause": f"config.plist doesn't set {where}, so OpenCore {version} uses its failsafe default for it. "
+                         f"The config template is behind the shipped OpenCore's schema."}
+
+    if UNKNOWN_MODEL_RE.search(line):
+        platform = config.get("PlatformInfo", {})
+        model = platform.get("Generic", {}).get("SystemProductName", "")
+        updates = [what for key, what in PLATFORM_UPDATES.items() if platform.get(key)]
+        subject = "PlatformInfo > Generic > SystemProductName"
+        if platform.get("Automatic") and updates:
+            return {"subject": subject, "detail": f"{line} (Automatic on, model {model!r})", "risk": NO_BOOT,
+                    "cause": (f"PlatformInfo > Automatic is on, so OpenCore builds this Mac's identity from "
+                              f"Generic > SystemProductName ({model!r}). It isn't in OpenCore's model database, so "
+                              f"GetMacInfo() falls back to the first entry (MacBook1,1, board-id Mac-F4208CC8, as of "
+                              f"OpenCore 1.0.8) and OpenCore writes that Mac's data into the {', '.join(updates)} - "
+                              f"boot.efi and macOS then see another Mac's board-id, SMC data and firmware features. "
+                              f"Everything that goes by board-id or model (CPU power management, graphics policy, "
+                              f"kexts that only load on certain Macs) gets the wrong one. What that does on this Mac "
+                              f"hasn't been tested on hardware, but it is never what BridgePatcher meant.")}
+        return {"subject": subject, "detail": line, "risk": CONFIG,
+                "cause": "OpenCore doesn't know this model, but with PlatformInfo > Automatic off (or no table "
+                         "updated) Generic isn't used."}
 
     # Kernel->Add[3] -> Kernel->Add['Lilu.kext'], so the same bug reads the same on every Mac
     def name(match):
@@ -505,10 +542,10 @@ def group_findings(findings: list) -> list:
 # Reports
 # ----------------------------------------------------------------------------
 
-def _md(text) -> str:
+def _md(text, limit: int = 600) -> str:
     """Text from configs/ocvalidate, safe as Markdown text (also in a table cell)."""
     text = str(text).replace("|", "\\|").replace("`", "'").replace("<", "&lt;").replace(">", "&gt;")
-    return text.replace("@", "@\u200b")[:600]
+    return text.replace("@", "@\u200b")[:limit]
 
 
 def _code(text, table: bool = False) -> str:
@@ -541,7 +578,7 @@ def write_issue(path: str, result: dict, groups: list) -> None:
         for number, g in enumerate(failing, 1):
             lines += [f"### {number}. {_md(g['subject'])} - {RISK_LABELS[g['risk']]}", "",
                       f"**{'ocvalidate' if g['check'] == 'ocvalidate' else 'Built EFI'} says:** {_code(g['detail'])}", "",
-                      f"**What causes it:** {_md(g['cause'])}", "",
+                      f"**What causes it:** {_md(g['cause'], 2000)}", "",
                       f"**T2 Macs affected:** {_macs(g['t2'], n_t2)}  ",
                       f"**Non-T2 Macs affected:** {_macs(g['non_t2'], n_non_t2)}  ",
                       f"**Scenarios:** {'; '.join(_md(s) for s in g['scenarios'])}", ""]
