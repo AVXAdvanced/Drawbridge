@@ -4,8 +4,8 @@ This version:
 - fixes a bug where the updater's changelog section may fail to display images
 - fixes a vulnerability where an attacker could escape HTML in the update dialog's release notes by pushing a malicious release that inside the text contains HTML code like this:
 
-    img src="x" onerror="document.body.style.background='yellow';window.fired_img=1">
-    svg onload="document.body.style.background='yellow';window.fired_svg=1"></svg>
+        img src="x" onerror="document.body.style.background='yellow';window.fired_img=1">
+        svg onload="document.body.style.background='yellow';window.fired_svg=1"></svg>
 
 I intentionally broke the syntax so the updater doesn't execute it.
 Impact: an attacker may hack into the owner's account of this GitHub repository or worse, become an owner themselves to execute malicious code over HTML.
