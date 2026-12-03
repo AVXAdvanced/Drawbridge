@@ -6,6 +6,7 @@ This version:
 
     img src="x" onerror="document.body.style.background='yellow';window.fired_img=1">
     svg onload="document.body.style.background='yellow';window.fired_svg=1"></svg>
+
 I intentionally broke the syntax so the updater doesn't execute it.
 Impact: an attacker may hack into the owner's account of this GitHub repository or worse, become an owner themselves to execute malicious code over HTML.
 
