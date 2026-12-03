@@ -78,6 +78,7 @@ from ...support  import (
     global_settings,
     subprocess_wrapper,
     network_handler,
+    notifications,
     system_lock,
 )
 from ..patchsets import (
@@ -268,15 +269,12 @@ class AutomaticUpdates:
     def _progress(self, message: str) -> None:
         """
         Non-blocking notification for steps that take a while
+
+        Posted through notifications.post() so it belongs to BridgePatcher.app and
+        shows its icon: 'display notification' is attributed to Script Editor, which
+        shows up without BridgePatcher's icon (an empty placeholder on Tahoe)
         """
-        message = subprocess_wrapper.applescript_quote(message)
-        try:
-            subprocess.Popen(
-                ["/usr/bin/osascript", "-e", f'display notification "{message}" with title "BridgePatcher"'],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
-        except Exception as e:
-            logging.error(f"- Failed to show notification: {e}")
+        notifications.post(self.constants, self.constants.patcher_name, message)
 
 
     # ------------------------------------------------------------------
