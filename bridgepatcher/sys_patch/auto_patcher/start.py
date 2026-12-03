@@ -325,9 +325,12 @@ class StartAutomaticPatching:
         ID_GITHUB = wx.NewIdRef() if hasattr(wx, "NewIdRef") else wx.NewId()
         ID_UPDATE = wx.NewIdRef() if hasattr(wx, "NewIdRef") else wx.NewId()
 
+        # safe_mode="escape": the release notes come from GitHub (remote input),
+        # so raw HTML in them is shown as text instead of being rendered.
         html_markdown = markdown2.markdown(
             self._fetch_changelog(remote_version_str, update_dict.get("SHA256"), update_dict.get("Name")),
-            extras=["tables", "cuddled-lists"]
+            extras=["tables", "cuddled-lists"],
+            safe_mode="escape"
         )
         html_css = css_data.updater_css
 
