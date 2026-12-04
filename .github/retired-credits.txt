@@ -9,3 +9,6 @@ coolkid418  # dark mode app icon, replaced by new artwork in 9708cd1b (2026-10-3
 peltorio  # macos-15-intel runner change (e18af52f, 2026-05-16), overwritten 2026-05-17; build-app-wxpython.yml deleted 2026-06-11
 p8bpg9zrw7-collab  # Albert Müller's former account; the credit moved to @albert-mueller in 3a198bb1 (2026-04-20)
 albert-mueller  # Albert Steinhof's former account (Albert Müller); the credit moved to @albert-steinhof (2026-11-07)
+YBronst  # Wi-Fi root patch builds, removed from PatcherSupportPkg (e50444f); all Wi-Fi root patches use Dortania's binaries again (2026-12-04)
+aeltorio  # Ronan LE MEILLAT: Tahoe modern wireless fix (df36bb1d), replaced by Dortania's Wi-Fi root patches (2026-12-04)
+Ronan LE MEILLAT  # same person, commits without a linked account: only validate-external.yml (e7f8cdba), deleted since (2026-12-04)
