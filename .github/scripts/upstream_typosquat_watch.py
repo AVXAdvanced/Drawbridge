@@ -6,6 +6,8 @@ repository up to date, so users know which ones to avoid.
 Nothing is posted anywhere except this repository: neither the upstream
 maintainers nor the owners of the listed sites or repositories are contacted.
 Closing the warning issue pauses the workflow; reopening it resumes it.
+Forks are listed for their name only when they use BridgePatcher's former name; otherwise only when
+they're malicious or deceptive (malicious_forks.py, scan_fork_sites()).
 """
 
 import base64
@@ -27,6 +29,7 @@ os.environ["ORIGINAL_REPO"] = UPSTREAM
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lookalike_malware  # noqa: E402
+import malicious_forks  # noqa: E402
 import typosquat_sites as ts  # noqa: E402
 from bridgepatcher_tracker import status_of  # noqa: E402
 from typosquat_watch import (assess, cell_text, contains_name, fake_release, fake_version, get, looks_like,  # noqa: E402
@@ -78,21 +81,11 @@ MARKER = "<!-- upstream-typosquat-tracker -->"
 STATE_RE = re.compile(r"<!-- state:([A-Za-z0-9+/=]*) -->")
 TITLE = f"⚠️ Fake and lookalike {PROJECT} websites and repositories"
 TODAY = datetime.date.today()
-BIN_EXT = re.compile(r"\.(dmg|pkg|zip|app|exe|iso|7z|rar|tgz|tar\.gz)$", re.I)
-FILE_HOSTS = ("mediafire.com", "mega.nz", "mega.io", "drive.google.com", "dropbox.com", "bit.ly",
-              "tinyurl.com", "t.ly", "cutt.ly", "gofile.io", "pixeldrain.com", "workupload.com",
-              "sourceforge.net", "anonfiles.com", "files.fm", "1drv.ms", "is.gd", "rebrand.ly")
 # Download links in a README that lead here are fine (Apple and the official project)
 README_OK_HOSTS = ("apple.com", "dortania.github.io")
-GITHUB_HOSTS = ("github.com", "www.github.com", "raw.githubusercontent.com")
 # Abuse report forms for providers that prefer them over e-mail
 ABUSE_FORMS = {"cloudflare": "https://abuse.cloudflare.com/",
                "github": "https://github.com/contact/report-abuse"}
-MD_LINK = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\((https?://[^)\s]+)\)")
-
-
-def host_in(host, domains):
-    return any(host == d or host.endswith("." + d) for d in domains)
 
 
 def cell(text, limit=80):
@@ -106,35 +99,13 @@ def cell(text, limit=80):
 
 def readme_download_links(full):
     """Where the README's download links and buttons point, apart from the repo itself,
-    the upstream project and Apple. A link counts if it points at an installer or a file
-    host, or is labelled as a download ("Download macOS"), wherever it leads, GitHub included."""
+    the upstream project, this project and Apple (see typosquat_sites.readme_download_links())."""
     data = get(f"/repos/{full}/readme") or {}
     try:
         text = base64.b64decode(data.get("content", "")).decode("utf-8", "replace")
     except Exception:
         return []
-    urls = set(ts.download_links(text, f"https://github.com/{full}/blob/HEAD/"))
-    for label, url in MD_LINK.findall(text):
-        if ts.DOWNLOAD_WORDS.search(ts.fold(label)) or BIN_EXT.search(urllib.parse.urlsplit(url).path):
-            urls.add(url)
-    for url in re.findall(r"""(?:\]\(|href\s*=\s*["'])(https?://[^)\s"'<>]+)""", text, re.I):
-        parts = urllib.parse.urlsplit(url)
-        if BIN_EXT.search(parts.path) or host_in((parts.hostname or "").lower(), FILE_HOSTS):
-            urls.add(url)
-    # The repo itself, upstream and this project (links to our releases are fine)
-    own = {full.lower(), UPSTREAM.lower(), ISSUE_REPO.lower()}
-    found = set()
-    for url in urls:
-        parts = urllib.parse.urlsplit(url)
-        host = (parts.hostname or "").lower()
-        if not host or host_in(host, README_OK_HOSTS):
-            continue
-        if host in GITHUB_HOSTS:
-            repo = "/".join(parts.path.strip("/").split("/")[:2]).lower()
-            if repo in own:
-                continue  # the repo's own files (its releases are checked separately) or upstream
-        found.add(ts.describe_host(url))
-    return sorted(found)
+    return ts.readme_download_links(text, full, {UPSTREAM, ISSUE_REPO}, README_OK_HOSTS)
 
 
 def impersonation_words(name):
@@ -199,8 +170,10 @@ def unreleased_version(full, limit=5):
     return ""
 
 
-# Fields of a repository entry that make it malicious while they hold a reason
-MALICIOUS_FIELDS = ("malware", "unreleased_version", "fake_version", "version_jump", "fake_release")
+# Fields of a repository entry that make it malicious while they hold a reason (the last two only
+# for forks: see scan_forks() and scan_fork_sites())
+RELEASE_FIELDS = ("unreleased_version", "fake_version", "version_jump", "fake_release")
+MALICIOUS_FIELDS = ("malware",) + RELEASE_FIELDS + ("misleading_readme", "fake_404")
 
 
 def is_malicious(entry):
@@ -234,12 +207,13 @@ def evaluate_repo(full, owner_sq, root, up_owner, extended=False, prior=None):
         return None
     source = (repo.get("source") or {}).get("full_name", "") if repo.get("fork") else ""
     # BridgePatcher's former name is never official any more, so a repo still using it is listed
-    # whether it's a fork (of upstream, of this project or of anything else) or not.
+    # whether it's a fork (of upstream or of anything else) or not. BridgePatcher's own forks aren't:
+    # forks made before the rename keep the old name, and its watch lists the malicious ones.
     former = contains_name(repo.get("name", ""), FORMER_NAMES)
     if not former and source.lower() == root:
-        return None  # a normal fork inside the upstream fork network
-    if not former and source.lower() == ISSUE_REPO.lower():
-        return None  # a fork of this project under its own name
+        return None  # a normal fork inside the upstream fork network (see scan_forks())
+    if source.lower() == ISSUE_REPO.lower():
+        return None  # a fork of this project (see typosquat_watch.py)
     reasons = []
     if former:
         reasons.append("uses BridgePatcher's former name (" + ", ".join(FORMER_NAMES) + ")"
@@ -247,7 +221,7 @@ def evaluate_repo(full, owner_sq, root, up_owner, extended=False, prior=None):
     assets, asset_urls = set(), []
     for rel in get(f"/repos/{full}/releases?per_page=10") or []:
         for a in rel.get("assets", []):
-            if BIN_EXT.search(a["name"]):
+            if ts.BIN_EXT.search(a["name"]):
                 assets.add(a["name"])
                 asset_urls.append(a.get("browser_download_url"))
     if assets:
@@ -275,6 +249,41 @@ def evaluate_repo(full, owner_sq, root, up_owner, extended=False, prior=None):
             # since an organization's name doesn't notify anyone
             "login": repo["owner"]["login"] if repo["owner"].get("type") == "User" else "",
             "status": repo_status(repo)}
+
+
+def fork_entry(full, why):
+    """A repository entry for a malicious fork (why: its malicious fields and parent), or None if it's
+    gone or hidden from the public."""
+    repo = get(f"/repos/{full}")
+    if not repo or public_offline(full):
+        return None
+    reasons = [why[k] for k in MALICIOUS_FIELDS if why.get(k)]
+    parent = why.get("parent") or (repo.get("parent") or {}).get("full_name") or UPSTREAM
+    return {**why, "fork": True, "parent": parent,
+            "reasons": cell("; ".join(reasons + [f"fork of {parent}"]), 400),
+            "owner": gh_account(repo["owner"]["login"]),
+            "login": repo["owner"]["login"] if repo["owner"].get("type") == "User" else "",
+            "status": repo_status(repo)}
+
+
+def scan_forks(known, found):
+    """Malicious forks inside upstream's fork network (forks of forks too, see malicious_forks.py):
+    malware, releases that hide what they are, or a README that misleads. known: the repository
+    entries from earlier runs; found: what scan_repos() found (those aren't checked again).
+    BridgePatcher's own forks are left to its watch (typosquat_watch.py)."""
+    forks, complete = malicious_forks.scan(
+        UPSTREAM, malicious_releases, RELEASE_FIELDS, official=(ISSUE_REPO,), ok_hosts=README_OK_HOSTS,
+        skip={ISSUE_REPO.lower()}, prior=known.get, dry_run=DRY_RUN)
+    out = {}
+    for full, why in sorted(forks.items()):
+        if full in found or full.split("/")[0].lower() in ALLOW_OWNERS or full.lower() in ALLOW_REPOS:
+            continue
+        entry = fork_entry(full, why)
+        if entry:
+            out[full] = entry
+    if not complete:  # forks the walk didn't reach stay listed as they were
+        out.update({r: e for r, e in known.items() if e.get("fork") and r not in out and r not in found})
+    return out
 
 
 # ------------------------------------------------------- owner and status --
@@ -333,13 +342,19 @@ def public_offline(full, asset_urls=()):
 
 
 def gone_repo_status(full):
+    """Status of a repository this run didn't list, or None for a fork that's still online: a fork this
+    run didn't list for its name or as malicious (e.g. one of BridgePatcher's forks, listed for its old
+    name before) leaves the list."""
     status, data, _ = request("GET", f"/repos/{full}")
     if status == 451:
         return "🔴 taken down (blocked by GitHub, e.g. DMCA)"
     if status == 404:
         return "🔴 deleted (or made private)"
     if status < 300 and data:
-        return public_offline(full) or (repo_status(data) + " · no longer matches (renamed, or downloads removed)")
+        offline = public_offline(full)
+        if data.get("fork") and not offline:
+            return None
+        return offline or (repo_status(data) + " · no longer matches (renamed, or downloads removed)")
     return "status unknown"
 
 
@@ -528,15 +543,12 @@ def scan_repos(known):
             elif contains_name(name, REPO_NAMES):  # upstream's name plus extra words
                 candidates[full] = (looks_like(owner, up_owner), True)
     # The searches above leave forks out, but a fork still called by BridgePatcher's former name
-    # (OpenCore-Legacy-Patcher-T2-Fork, a fork of upstream or of this project) is listed too.
-    # Forks of this project made before the rename keep the old name, so its fork list is walked
-    # as well: repository search doesn't always return forks.
+    # (OpenCore-Legacy-Patcher-T2-Fork, a fork of upstream or of anything else) is listed too.
+    # BridgePatcher's own forks aren't (see evaluate_repo()).
     former_items = []
     for n in FORMER_NAMES:
         former_items += paginate(f"/search/repositories?q={urllib.parse.quote(n + ' in:name fork:true')}&per_page=100")
         time.sleep(2.2)
-    if FORMER_NAMES:
-        former_items += paginate(f"/repos/{ISSUE_REPO}/forks?per_page=100")
     for item in former_items:
         full, owner, name = item["full_name"], item["owner"]["login"], item["name"]
         if (owner.lower() == up_owner.lower() or owner.lower() in ALLOW_OWNERS
@@ -744,39 +756,34 @@ def scan_copycat_sites(found_repos):
     return found
 
 
-def registrable(host):
-    """example.co.uk / example.com for a host (rough: the last two labels, three for ccTLD-style
-    second levels like co.uk); github.com/owner stays as it is."""
-    if "/" in host:
-        return host.lower()
-    labels = host.lower().split(".")
-    n = 3 if len(labels) > 2 and labels[-2] in ("co", "com", "net", "org", "ac", "gov", "edu") else 2
-    return ".".join(labels[-n:])
-
-
-# Download links that are fine on a copy of the official docs
-OFFICIAL_DOWNLOADS = ("github.com", "github.com/dortania", "github.com/bridgepatcher",
-                      "dortania.github.io", "bridgepatcher.github.io")
-COPY_STATUS = "🟡 unofficial copy"
+# The "not found" page of the documentation's own site generator (VuePress, as on the official site):
+# a fork's copy of the docs built for another address shows it. That's a broken build, not a fake 404.
+STOCK_DOCS_404 = re.compile(r"""<meta\s+name=["']generator["']\s+content=["']VuePress|Take me home""", re.IGNORECASE)
 
 
 def scan_fork_sites(found_repos, skip):
-    """Websites published from forks: of upstream, of this project and of every listed repo.
-    A fork with GitHub Pages on, or with a homepage of its own (not its parent's), is checked.
-    A copy of the docs is only an "unofficial copy" (often a contributor's fork, but outdated and a
-    ready-made base for a fake), also when it's on the owner's own domain or offers the owner's own
-    builds (their GitHub releases, a domain of theirs): derivatives with their own downloads aren't
-    fakes. It counts as a lookalike website when its download links lead to someone else: file
-    hosts, unrelated domains, other GitHub accounts.
-    Returns (lookalike sites, copies), keyed host/path."""
+    """Websites published from forks: of upstream, of this project and of every listed repo, and
+    their forks. A fork with GitHub Pages on, or with a homepage of its own (not its parent's), is checked.
+    Like forks themselves, their sites are only listed when they deceive: when their download links
+    lead to someone else (file hosts, unrelated domains, other GitHub accounts; see
+    typosquat_sites.fork_downloads()), or when they serve a fake 404 (the owner's own "not found"
+    page, not the docs' stock one), which also lists the fork as malicious. A mere copy of the docs,
+    also on the owner's own domain or offering the owner's own builds, isn't listed.
+    Returns (deceptive sites keyed host/path, keys of the harmless ones, {fork: why its site is a
+    fake 404})."""
     roots = [UPSTREAM, ISSUE_REPO] + sorted(found_repos)
     ignore = ALLOW_OWNERS | {m.lstrip("@").lower() for m in MENTIONS} | {UPSTREAM.split("/")[0].lower()}
-    candidates = {}
-    for root in roots:
+    # (repository, the root its network was reached from)
+    candidates, todo, walked = {}, [(r, r) for r in roots], {r.lower() for r in roots}
+    while todo:
+        root, top = todo.pop(0)
         parent = get(f"/repos/{root}") or {}
         parent_home = (parent.get("homepage") or "").strip().rstrip("/").lower()
         for f in paginate(f"/repos/{root}/forks?per_page=100&sort=newest"):
             owner, name = f["owner"]["login"], f["name"]
+            if f.get("forks_count") and f["full_name"].lower() not in walked:
+                walked.add(f["full_name"].lower())
+                todo.append((f["full_name"], top))
             if owner.lower() in ignore or f["full_name"].lower() in ALLOW_REPOS:
                 continue
             home = (f.get("homepage") or "").strip()
@@ -786,52 +793,41 @@ def scan_fork_sites(found_repos, skip):
                 if not host or ts.allowed(host, "") or host in ("github.com", "www.github.com"):
                     own_home = False
             if own_home:
-                candidates.setdefault((host, path), (f["full_name"], root))
+                candidates.setdefault((host, path), (f["full_name"], root, top))
             if f.get("has_pages"):
                 pages = f"{owner.lower()}.github.io"
-                candidates.setdefault((pages, "/" if name.lower() == pages else f"/{name}/"), (f["full_name"], root))
+                candidates.setdefault((pages, "/" if name.lower() == pages else f"/{name}/"), (f["full_name"], root, top))
     print(f"{len(candidates)} fork websites to check")
-    sites, copies = {}, {}
-    for (host, path), (repo, root) in sorted(candidates.items()):
+    sites, harmless, fake = {}, set(), {}
+    for (host, path), (repo, root, top) in sorted(candidates.items()):
         key = f"{host}{path.rstrip('/')}"
         if key.lower() in skip:
             continue
         r = ts.inspect_watched(host, path, ts.COPYCAT_MARK, repo=repo, need_marker=True)
         own_domain = not host.endswith(".github.io")
-        if not r or (r.get("fake404") and not own_domain):
-            continue  # nothing published, or a broken Pages build on the fork's own address
-        owner = repo.split("/")[0].lower()
-        final = (urllib.parse.urlsplit(r["url"]).hostname or host).lower()
-        own_domains = {registrable(host), registrable(final)}
-
-        def owners(h):
-            h = h.lower()
-            if h in (f"github.com/{owner}", host, final):
-                return True
-            base = registrable(h)
-            return base in own_domains or re.sub(r"[^a-z0-9]", "", owner) in re.sub(r"[^a-z0-9]", "", base.split(".")[0])
-
-        others = [h for h in r["download_hosts"] if h.lower() not in OFFICIAL_DOWNLOADS and not owners(h)]
-        own_dl = [h for h in r["download_hosts"] if h.lower() not in OFFICIAL_DOWNLOADS and owners(h)
-                  and h.lower() not in (host, final)]
+        if not r:
+            continue  # nothing published
+        ours = top.lower() == ISSUE_REPO.lower()  # BridgePatcher's forks: its own watch lists their fake 404s
+        if r.get("fake404") and not own_domain and (
+                ours or STOCK_DOCS_404.search(ts.fetch(r["url"], error_body=True)[2])):
+            continue  # a broken build of the docs on the fork's own Pages address, or BridgePatcher's
+        if r.get("fake404") and not ours:
+            fake.setdefault(repo, f"its site {key} serves its own 'not found' page (HTTP {r['status']}), "
+                                  "so it can switch to real content at any moment")
+        others, _own = ts.fork_downloads(r, repo, host)
+        if not (others or r.get("fake404")):
+            harmless.add(key)  # forks are only listed when deceptive
+            continue
         title = html.unescape(r["title"]) or "—"
-        entry = {
+        sites[key] = {
             "downloads": cell(", ".join(r["download_hosts"]) or "no download links", 60),
             "owner": site_owner(host, r.get("ips") or None),
             "report": report_info(host, r.get("ips") or None),
+            "title": cell(f"{title} · site of `{repo}`, a fork of `{root}`"
+                          + (f"; downloads point to {', '.join(others)}" if others else ""), 160),
+            "status": FAKE_404 if r.get("fake404") else "🟢 online",
         }
-        if others:
-            entry.update(title=cell(f"{title} · site of `{repo}`, a fork of `{root}`; downloads point to "
-                                    f"{', '.join(others)}", 160),
-                         status=FAKE_404 if r.get("fake404") else "🟢 online")
-            sites[key] = entry
-        else:
-            notes = (["on its own domain"] if own_domain or final != host else []) + \
-                    ([f"offers its owner's own builds ({', '.join(own_dl)})"] if own_dl else [])
-            entry.update(title=cell(f"{title} · site of `{repo}`, a fork of `{root}`"
-                                    + (f"; {', '.join(notes)}" if notes else ""), 160), status=COPY_STATUS)
-            copies[key] = entry
-    return sites, copies
+    return sites, harmless, fake
 
 
 def search_candidates():
@@ -851,7 +847,7 @@ def search_candidates():
         for url in ts.brave_search(query):
             host = (urllib.parse.urlsplit(url).hostname or "").lower()
             flat = re.sub(r"[^a-z0-9]", "", ts.unpuny(host))
-            if not host or ts.allowed(host, "") or host_in(host, ts.FARM_ALLOWLIST):
+            if not host or ts.allowed(host, "") or ts.host_in(host, ts.FARM_ALLOWLIST):
                 continue
             if ts.platform_of(host) or any(n in flat for n in names):
                 urls.setdefault(host, url)
@@ -883,7 +879,11 @@ def refresh_gone(state, seen):
             state["sites"][h]["status"] = s
     for r in gone_repos:
         kind, r = r if isinstance(r, tuple) else ("repos", r)
-        state[kind][r]["status"] = gone_repo_status(r)
+        status = gone_repo_status(r)
+        if status is None and kind == "repos":
+            del state[kind][r]  # a fork with nothing malicious any more
+        else:
+            state[kind][r]["status"] = status or "🟢 online · no longer matches"
 
 
 def taken_down(entry):
@@ -943,7 +943,7 @@ def prune_taken_down(state, seen):
 def load_state(body):
     m = STATE_RE.search(body or "")
     if not m:
-        return {"sites": {}, "repos": {}, "spam": {}, "watch": {}, "parked": {}, "copies": {}, "handled": {}}
+        return {"sites": {}, "repos": {}, "spam": {}, "watch": {}, "parked": {}, "handled": {}}
     state = json.loads(base64.b64decode(m.group(1)))
     for k in ("sites", "repos", "spam", "watch", "parked", "handled"):
         state.setdefault(k, {})
@@ -1005,17 +1005,6 @@ def render(state, seen):
                     "at any moment."]
     else:
         out.append("None found right now.")
-    copies = state.get("copies") or {}
-    if copies:
-        out += ["", f"### Unofficial copies of the official site ({len(copies)})",
-                f"Forks that publish their own copy of the {PROJECT} documentation. They aren't fakes as far as "
-                "the checks can tell (their download links lead to the official releases), but they may be "
-                "outdated and aren't maintained by the developers: use the official site instead. A copy "
-                "that changes its download links or moves to its own domain is listed as a website above.", "",
-                "| Site | Status | Belongs to | Page title | Download links point to | First seen | Last seen |",
-                "|---|---|---|---|---|---|---|"]
-        out += [f"| `{h}` | {e['status']} | {e.get('owner', '—')} | {e['title']} | {e['downloads']} "
-                f"| {e['first_seen']} | {e['last_seen']} |" for h, e in sorted(copies.items())]
     parked = state.get("parked") or {}
     if parked:
         out += ["", f"### Registered lookalike domains without a website yet ({len(parked)})",
@@ -1053,7 +1042,9 @@ def render(state, seen):
             out += ["", ("🐛 *Malicious*: malware was found in its code or latest release, or its releases hide "
                          f"what they really are: they pass off an unreleased development snapshot as an official {PROJECT} "
                          "version, claim another version than their code, change version suddenly, or ship another app "
-                         "than the release shows. Don't install them.")]
+                         "than the release shows. A fork is also malicious when its README sends people to downloads or "
+                         "makes false claims that the original's doesn't, or when its website serves a fake 404. "
+                         "Don't install them.")]
         if any(mentioned(state, e) for e in repos.values()):
             out += ["", f"If you were mentioned: your repository's name imitates {PROJECT}, so it's listed here "
                     "to keep visitors from mistaking it for the official one. A listing isn't an accusation. "
@@ -1088,13 +1079,15 @@ def render(state, seen):
         "**Status** is checked on every run; entries that stay taken down (🔴, e.g. deleted or made private) "
         f"for {TAKEDOWN_DAYS} day{'s' if TAKEDOWN_DAYS != 1 else ''} move to *No longer imitating or "
         "reachable* automatically, and are listed again if they come back. "
-        "Repositories still using BridgePatcher's former name are always listed, forks included. "
-        "Other repositories are only listed if they aren't forks "
-        "and offer their own downloads or show other impersonation signals. Their releases are compared "
+        "Repositories still using BridgePatcher's former name are always listed, forks included (BridgePatcher's "
+        "own forks are listed in its tracker issue when malicious). Other repositories are only listed if they "
+        "aren't forks and offer their own downloads or show other impersonation signals; forks (of forks too) "
+        "only when they're malicious. Their releases are compared "
         "with the official releases and tags and with their own code: one that claims a version that wasn't "
         "officially out when it was published, another version than its code, a sudden version change or "
         "another app than it shows is marked 🐛 malicious, and so is one whose code or latest release contains "
-        "malware (ClamAV and this project's own malware checks). Otherwise a listing means the name "
+        "malware (ClamAV and this project's own malware checks), and a fork whose README misleads people or "
+        "whose website serves a fake 404. Otherwise a listing means the name "
         "imitates the project; it isn't proof that the content is malicious. Names are shown as code on "
         "purpose, so they aren't clickable.</sub>",
         "",
@@ -1199,19 +1192,25 @@ def main():
     state = load_state(tracker["body"] if tracker else "")
 
     found_sites, found_repos = scan_sites(state["watch"]), scan_repos(state["repos"])
+    found_repos.update(scan_forks(state["repos"], found_repos))
     found_spam = scan_spam(set(found_repos))
     seen = {"sites": set(found_sites), "repos": set(found_repos), "spam": set(found_spam)}
     found_sites.update(scan_copycat_sites(found_repos))
-    fork_sites, copies = scan_fork_sites(found_repos, {k.lower() for k in found_sites})
+    fork_sites, harmless, fake_404 = scan_fork_sites(found_repos, {k.lower() for k in found_sites})
     found_sites.update(fork_sites)
     seen["sites"] = set(found_sites)
+    for full, why in sorted(fake_404.items()):  # forks whose site serves a fake 404 are malicious
+        entry = found_repos.get(full) or fork_entry(full, {"parent": ""})
+        if entry and not entry.get("fake_404"):
+            entry["fake_404"] = why
+            entry["reasons"] = cell(f"{why}; {entry['reasons']}", 400)
+            found_repos[full] = entry
+    seen["repos"] = set(found_repos)
     back = restore_handled(state, seen)  # before merge(), so they don't count as new
     new_spam = merge(state["spam"], found_spam)
-    old_copies = state.get("copies") or {}
-    for k in copies:  # an entry that turned out to be a mere copy leaves the website list
+    for k in harmless:  # an entry that turned out to be a harmless fork site leaves the website list
         state["sites"].pop(k, None)
-    state["copies"] = {k: dict(v, first_seen=(old_copies.get(k) or {}).get("first_seen", TODAY.isoformat()),
-                               last_seen=TODAY.isoformat()) for k, v in copies.items()}
+    state.pop("copies", None)  # harmless fork sites used to be listed as unofficial copies
     old_other = state.get("other") or {}
     state["other"] = scan_other_sites(old_other, {r.lower() for r in found_repos})
     new_other = [h for h, e in state["other"].items() if e.get("auto") and h not in old_other]

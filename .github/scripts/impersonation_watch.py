@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Find GitHub repositories and websites that present themselves as this
 project without being part of it, whatever their name, and open a tracking
-issue in this repository for each one."""
+issue in this repository for each one. Forks that aren't named after the project
+are only listed when they deceive (their README sends people to downloads outside
+GitHub that their parent's doesn't), not for a mention in their description."""
 
 import base64
 import json
@@ -88,7 +90,8 @@ def readme(full):
 # ---------------------------------------------------------- GitHub repos --
 
 def scan_repos(owner, root, shas, tracked):
-    found, seen = [], set()
+    """(findings, keys of forks left out because they deceive nobody)."""
+    found, seen, harmless = [], set(), set()
     for q in REPO_QUERIES:
         _, data, _ = request("GET", f"/search/repositories?q={urllib.parse.quote(q)}&per_page=100")
         time.sleep(2.2)  # search API allows 30 requests per minute
@@ -109,6 +112,16 @@ def scan_repos(owner, root, shas, tracked):
             text = readme(full)
             in_readme = mentions(text)
             downloads = off_github_downloads(f"https://github.com/{full}/", text)
+            if cand.get("fork") and not mentions(cand["name"]):
+                # A fork named after the project is a typosquat (the typosquat watch lists it). Any other
+                # fork is only listed when it deceives, whatever its description (GitHub shows what it was
+                # forked from): its README talks about the project and sends people to downloads outside
+                # GitHub that the README of the repository it was forked from doesn't
+                parent_downloads = off_github_downloads(f"https://github.com/{source}/", readme(source))
+                downloads = [h for h in downloads if h not in parent_downloads]
+                if not (in_readme and downloads):
+                    harmless.add(key)
+                    continue
             # Presents itself as the project in its name/description, or its README
             # talks about the project and sends people to downloads outside GitHub.
             if not in_meta and not (in_readme and downloads):
@@ -132,7 +145,7 @@ def scan_repos(owner, root, shas, tracked):
                 "owner_age": account_age_days(cand["owner"]["login"]),
                 "pushed": (cand.get("pushed_at") or "")[:10],
             })
-    return found
+    return found, harmless
 
 
 # -------------------------------------------------------------- websites --
@@ -208,7 +221,8 @@ def main():
         tracked |= {k for k, e in tracker.state[section].items() if e.get("source") != "impersonation"}
 
     summary(f"## Impersonation scan for `{ORIGINAL}`" + (" (dry run)" if DRY_RUN else ""))
-    findings = scan_repos(owner, root, shas, tracked) + scan_web(site_host, tracked)
+    repo_findings, harmless_forks = scan_repos(owner, root, shas, tracked)
+    findings = repo_findings + scan_web(site_host, tracked)
     new = 0
     for f in findings:
         section = "repos" if f["kind"] == "repo" else "sites"
@@ -236,6 +250,11 @@ def main():
                       "Google Safe Browsing" if reg else "GitHub (Report repository / Block or report)")
             tracker.upsert("sites", f["key"], {"name": f["name"], "source": "impersonation",
                                                 "status": f"🟢 online (HTTP {f['status']})", "what": what, "report": report})
+    # Forks listed before for their description alone drop off the list a few days after this
+    for key in sorted(harmless_forks):
+        if not DRY_RUN and (tracker.entry("repos", key) or {}).get("source") == "impersonation":
+            tracker.upsert("repos", key, {"status": "✅ a fork that deceives nobody (forks not named after "
+                                                    "the project are only listed when malicious or deceptive)"})
     tracker.save()
 
     summary(f"\n{new} new possible impersonations found.")

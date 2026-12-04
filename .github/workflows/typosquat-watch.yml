@@ -54,6 +54,16 @@ jobs:
         uses: ./.github/actions/setup-clamav
         continue-on-error: true
 
+      # Results of the fork checks (malicious_forks.py), so later runs only check forks that changed.
+      # Losing it only means the forks are checked again, a few per run.
+      - name: Restore the fork check results
+        uses: actions/cache/restore@v4
+        with:
+          path: .fork-watch-cache
+          key: fork-watch-bridgepatcher-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          restore-keys: fork-watch-bridgepatcher-
+          enableCrossOsArchive: true
+
       - name: Scan for typosquatting copies
         env:
           # Optional: a classic PAT with the public_repo scope lets the workflow
@@ -100,7 +110,24 @@ jobs:
           MALWARE_RELEASES: "1"
           MALWARE_ASSET_BUDGET_GB: "8"
           MALWARE_RESCAN_DAYS: "7"
+          # Malicious forks (malicious_forks.py): every fork of this repository (forks of forks too)
+          # with releases or pushes of its own is checked for malware, releases that hide what they
+          # are, and a README that misleads (download links or false claims the original's README
+          # doesn't have). Malicious ones are listed in the tracker issue; nobody is contacted. Forks
+          # whose website serves a fake 404 are listed by the Typosquat sites watch. Results are
+          # cached, so only forks that changed are checked again: at most FORK_CHECKS_PER_RUN per run
+          # (newest pushes first) and FORK_MALWARE_SCANS_PER_RUN malware scans on top of the above.
+          FORK_CHECKS_PER_RUN: "100"
+          FORK_MALWARE_SCANS_PER_RUN: "3"
         run: python .github/scripts/typosquat_watch.py
+
+      - name: Save the fork check results
+        if: ${{ always() && hashFiles('.fork-watch-cache/*.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .fork-watch-cache
+          key: fork-watch-bridgepatcher-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          enableCrossOsArchive: true
 
       - name: Mark the scan as done
         id: done

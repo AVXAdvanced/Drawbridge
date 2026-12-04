@@ -86,10 +86,12 @@ jobs:
           # tea-ching.github.io/OpenCore-Legacy-Patcher-T2: Pages site of the copycat repo
           # TEA-ching/OpenCore-Legacy-Patcher-T2 (its homepage link), down as of 2026-11-13
           KNOWN_SITES: "https://tea-ching.github.io/OpenCore-Legacy-Patcher-T2/"
-          # Copycat repositories: repos found with these GitHub searches (| separated), plus direct
-          # forks of this repo, have their homepage link and GitHub Pages site watched like
-          # KNOWN_SITES. A repo's own Pages site counts as soon as it serves a page; any other
-          # homepage only if it names the project (CONTENT_MARKERS).
+          # Copycat repositories: repos found with these GitHub searches (| separated), plus the
+          # forks of this repo (forks of forks too), have their homepage link and GitHub Pages site
+          # watched like KNOWN_SITES. A repo's own Pages site counts as soon as it serves a page; any
+          # other homepage only if it names the project (CONTENT_MARKERS). Forks' sites only count
+          # when they serve a fake 404 (which lists the fork as malicious) or offer someone else's
+          # downloads, unless the fork is of another repo and named after this project (a typosquat).
           REPO_QUERIES: >-
             BridgePatcher in:name,description,readme fork:true|
             "OpenCore Legacy Patcher T2" in:name,description,readme fork:true|

@@ -6,7 +6,9 @@ Also flagged, even without copied code: any repository outside the fork
 network whose name contains this project's name or one of its former names
 (ALIASES) - including forks of other projects (e.g. of Dortania's OpenCore
 Legacy Patcher) renamed to "BridgePatcher" or "OpenCore-Legacy-Patcher-T2".
-Real forks of this repository are never flagged.
+Real forks of this repository are never flagged for their name: every one of them (forks of forks too)
+is checked for malware and for releases or a README that mislead people (malicious_forks.py), and only
+malicious ones are listed in the tracker issue, without contacting anyone.
 
 Copies of this project's history also get a license violation issue, whether they
 look suspicious or not (once): unintentional ones are asked to rename, suspicious ones to
@@ -1410,6 +1412,78 @@ def with_ignored(what, reason):
     return f"{IGNORED_PREFIX}{reason}; {what}" if reason else what
 
 
+# Release checks a fork of this project gets (see malicious_forks.py), as in main() for copies
+FORK_CHECKS = ("fake_version", "version_jump", "fake_release")
+# Hosts a fork's README may link downloads to (besides the original's README links)
+FORK_README_OK_HOSTS = ("apple.com", "bridgepatcher.github.io", "dortania.github.io")
+
+
+def fork_release_checks(full, record):
+    faked, assets = ("", {}) if DRY_RUN else fake_release(full, record.get("release_assets"))
+    return {"fake_version": fake_version(full), "version_jump": version_jump(full),
+            "fake_release": faked, "release_assets": assets}
+
+
+# A fork's fields that make it malicious (see bridgepatcher_tracker.MALICIOUS and malicious_forks.py)
+FORK_FIELDS = FORK_CHECKS + ("malware", "misleading_readme")
+
+
+def list_fork(tracker, full, parent, why):
+    """Lists a fork in the tracker issue while one of its FORK_FIELDS holds a reason (why), and takes
+    one listed before off the list otherwise (see unlist_fork()). Nobody is contacted. Returns 1 if
+    it's newly listed."""
+    e = tracker.entry("repos", full)
+    if tracker.dismissed(full) or full.lower() in ALLOWLIST:
+        return 0
+    if not any(why.get(k) for k in FORK_FIELDS):
+        if e and not DRY_RUN:
+            unlist_fork(tracker, full, e)
+        return 0
+    what = f"malicious fork of {parent or ORIGINAL}: " + "; ".join(why[k] for k in FORK_FIELDS if why.get(k))
+    if not e:
+        summary(f"- **{full}** — {what}")
+    if not DRY_RUN:
+        tracker.upsert("repos", full, {"name": full, "source": "fork", "status": "🟢 active", "what": what,
+                                       **{k: why.get(k) or "" for k in FORK_FIELDS},
+                                       **{k: why[k] for k in ("release_assets", "malware_scan") if why.get(k)}})
+    return int(not e)
+
+
+def unlist_fork(tracker, key, e):
+    """A fork listed before with nothing malicious any more is marked ✅, and drops off the list a few
+    days later. If its website still serves a fake 404, it stays listed for that (by the lookalike-site
+    watch)."""
+    info = {**dict.fromkeys(FORK_FIELDS, ""), "source": "fork",
+            "status": "✅ nothing malicious found any more"}
+    if e.get("fake_404"):
+        info.update(source="typosquat-site", status="⚠️ suspicious")
+    tracker.upsert("repos", key, info)
+
+
+def track_malicious_forks(tracker, owner):
+    """Forks of this repository (forks of forks too) that are malicious (see malicious_forks.py), in
+    the tracker issue, without contacting anyone. A fork listed before is marked ✅ once nothing
+    makes it malicious any more, and 🔴 once it's gone. Returns how many new ones were found."""
+    import malicious_forks  # noqa: E402 (imports this module's helpers)
+    forks, complete = malicious_forks.scan(
+        ORIGINAL, fork_release_checks, FORK_CHECKS, official=("dortania/OpenCore-Legacy-Patcher",),
+        ok_hosts=FORK_README_OK_HOSTS, prior=lambda full: tracker.entry("repos", full), dry_run=DRY_RUN)
+    new = sum(list_fork(tracker, full, why["parent"], why) for full, why in sorted(forks.items())
+              if full.split("/")[0].lower() != owner.lower())
+    if DRY_RUN:
+        return new
+    listed = {f.lower() for f in forks}
+    for key in sorted(tracker.keys("repos") - listed):
+        e = tracker.entry("repos", key)
+        if e.get("source") != "fork":
+            continue
+        if not get(f"/repos/{key}"):
+            tracker.upsert("repos", key, {"status": "🔴 deleted or made private"})
+        elif complete:
+            unlist_fork(tracker, key, e)
+    return new
+
+
 def main():
     me = (get("/user") or {}).get("login") if HAS_PAT else None
     if HAS_PAT and not me:
@@ -1483,7 +1557,7 @@ def main():
         if not cand or cand["full_name"].lower() == root:
             continue
         if cand.get("fork") and (cand.get("source") or {}).get("full_name", "").lower() == root:
-            continue  # inside our fork network, so it's a legitimate fork
+            continue  # inside our fork network, so it's a legitimate fork (see track_malicious_forks())
         prior = tracker.entry("repos", full)
         sha, own = shared_history(full)
         if not sha:
@@ -1568,6 +1642,9 @@ def main():
             # Mentioned next to the repository in the tracker issue, so they're notified there too
             "people": their_authors(full, cand, authors, me),
         })
+
+    # 5. Malicious forks inside the fork network: entries of their own in the tracker issue
+    found += track_malicious_forks(tracker, owner)
 
     # Copies listed before that this run's searches didn't return: still there, renamed, or gone?
     if not DRY_RUN:

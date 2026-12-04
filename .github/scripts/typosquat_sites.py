@@ -26,8 +26,8 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bridgepatcher_tracker import Tracker  # noqa: E402
-from typosquat_watch import (MAX_DIST, fold, get, lev, paginate, request, skeleton,  # noqa: E402
-                             summary, variants)
+from typosquat_watch import (MAX_DIST, contains_name, fold, get, lev, paginate, request,  # noqa: E402
+                             skeleton, summary, variants)
 
 ORIGINAL = os.environ["ORIGINAL_REPO"]
 DRY_RUN = os.environ.get("DRY_RUN", "true").lower() == "true"
@@ -59,7 +59,7 @@ FORMER_HOST_MARK = "former official address of this project, no longer ours"
 KNOWN_SITES = os.environ.get("KNOWN_SITES", "").split()
 KNOWN_SITE_MARK = "known impersonation site, on the watch list"
 # Copycat repositories' websites: GitHub repos that present themselves as this project (found
-# with REPO_QUERIES, plus direct forks of this repo) are checked for a website of their own,
+# with REPO_QUERIES, plus the forks of this repo and their forks) are checked for a website of their own,
 # their homepage link and their GitHub Pages project site. Those sites are watched like
 # KNOWN_SITES: listed while down, an issue as soon as one serves a page.
 REPO_QUERIES = [q.strip() for q in os.environ.get("REPO_QUERIES", "").split("|") if q.strip()]
@@ -563,7 +563,8 @@ def inspect_watched(host, path, mark, repo=None, need_marker=False, report_down=
 
 def copycat_repos(original):
     """Repositories (other than ours and allowlisted ones) that may present themselves as
-    this project: REPO_QUERIES search results, and direct forks of this repository."""
+    this project: REPO_QUERIES search results, and the forks of this repository (forks of forks too,
+    marked in_network)."""
     our_owner = original.split("/")[0].lower()
     repos = {}
     for q in REPO_QUERIES:
@@ -571,9 +572,16 @@ def copycat_repos(original):
         time.sleep(2.2)  # search API allows 30 requests per minute
         for item in (data or {}).get("items", []):
             repos.setdefault(item["full_name"].lower(), item)
-    if CHECK_FORKS:
-        for item in paginate(f"/repos/{original}/forks?per_page=100&sort=newest"):
-            repos.setdefault(item["full_name"].lower(), item)
+    todo, walked = ([original] if CHECK_FORKS else []), set()
+    while todo:
+        for item in paginate(f"/repos/{todo.pop(0)}/forks?per_page=100&sort=newest"):
+            key = item["full_name"].lower()
+            if key in walked:
+                continue
+            walked.add(key)
+            repos.setdefault(key, item)["in_network"] = True  # see deceives()
+            if item.get("forks_count"):
+                todo.append(item["full_name"])
     return {k: r for k, r in repos.items()
             if r["owner"]["login"].lower() != our_owner and k not in ALLOWLIST_REPOS}
 
@@ -605,6 +613,22 @@ def copycat_sites(repos, site_host):
             # Another account's GitHub Pages project address counts as that repo's own site
             sites[(host, path)] = (v[0], host.endswith(".github.io") and path.strip("/") != "")
     return sites
+
+
+def judged_as_fork(repo):
+    """Is a copycat repository's website only listed when it deceives (see deceives())? So it is for
+    this project's own forks, and for forks of other repositories not named after this project
+    (found for a mention in their description or README): GitHub shows what they were forked from.
+    Forks of other repositories named after it (e.g. a fork of Dortania's repository renamed
+    "BridgePatcher") are typosquats, whose website is listed whatever it shows."""
+    named = contains_name(repo.get("name") or "", [ORIGINAL.split("/")[1]] + FORMER_NAMES)
+    return bool(repo.get("fork")) and (repo.get("in_network") or not named)
+
+
+def deceives(r, repo, host):
+    """Does the website of a fork (r: inspect_watched()'s result) deceive: does it serve a fake 404, or
+    do its download links lead to someone else (see fork_downloads())?"""
+    return bool(r.get("fake404") or (not r.get("down") and fork_downloads(r, repo, host)[0]))
 
 
 def link_target(url, base):
@@ -649,6 +673,82 @@ def download_links(page, base):
         if u and DOWNLOAD_EXT.search(u):
             found.add(u)
     return found
+
+
+# README download links (readme_download_links()): installers, file hosts and link shorteners
+BIN_EXT = re.compile(r"\.(dmg|pkg|zip|app|exe|iso|7z|rar|tgz|tar\.gz)$", re.I)
+FILE_HOSTS = ("mediafire.com", "mega.nz", "mega.io", "drive.google.com", "dropbox.com", "bit.ly",
+              "tinyurl.com", "t.ly", "cutt.ly", "gofile.io", "pixeldrain.com", "workupload.com",
+              "sourceforge.net", "anonfiles.com", "files.fm", "1drv.ms", "is.gd", "rebrand.ly")
+GITHUB_HOSTS = ("github.com", "www.github.com", "raw.githubusercontent.com")
+MD_LINK = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\((https?://[^)\s]+)\)")
+
+
+def host_in(host, domains):
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def readme_download_links(text, full, own=(), ok_hosts=()):
+    """Where the download links and buttons in a README (text, of the repository full) point, as
+    describe_host() names them, apart from the repository itself, the repositories in own and the
+    hosts in ok_hosts. A link counts if it points at an installer or a file host, or is labelled as
+    a download ("Download macOS"), wherever it leads, GitHub included."""
+    urls = set(download_links(text, f"https://github.com/{full}/blob/HEAD/"))
+    for label, url in MD_LINK.findall(text):
+        if DOWNLOAD_WORDS.search(fold(label)) or BIN_EXT.search(urllib.parse.urlsplit(url).path):
+            urls.add(url)
+    for url in re.findall(r"""(?:\]\(|href\s*=\s*["'])(https?://[^)\s"'<>]+)""", text, re.I):
+        parts = urllib.parse.urlsplit(url)
+        if BIN_EXT.search(parts.path) or host_in((parts.hostname or "").lower(), FILE_HOSTS):
+            urls.add(url)
+    own = {full.lower()} | {r.lower() for r in own}
+    found = set()
+    for url in urls:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if not host or host_in(host, ok_hosts):
+            continue
+        if host in GITHUB_HOSTS:
+            repo = "/".join(parts.path.strip("/").split("/")[:2]).lower()
+            if repo in own:
+                continue  # the repo's own files (its releases are checked separately) or an official one
+        found.add(describe_host(url))
+    return sorted(found)
+
+
+def registrable(host):
+    """example.co.uk / example.com for a host (rough: the last two labels, three for ccTLD-style
+    second levels like co.uk); github.com/owner stays as it is."""
+    if "/" in host:
+        return host.lower()
+    labels = host.lower().split(".")
+    n = 3 if len(labels) > 2 and labels[-2] in ("co", "com", "net", "org", "ac", "gov", "edu") else 2
+    return ".".join(labels[-n:])
+
+
+# Download links that are fine on a fork's copy of a site (fork_downloads())
+OFFICIAL_DOWNLOADS = ("github.com", "github.com/dortania", "github.com/bridgepatcher",
+                      "dortania.github.io", "bridgepatcher.github.io")
+
+
+def fork_downloads(r, repo, host):
+    """(others, own) for the website of a fork (repo: owner/name) at host (r: inspect_watched()'s
+    result): the download hosts that lead to someone else (file hosts, unrelated domains, other
+    GitHub accounts), which makes it deceptive, and those that offer its owner's own builds (their
+    GitHub releases, a domain of theirs), which derivatives do. Official places count as neither."""
+    owner = repo.split("/")[0].lower()
+    final = (urllib.parse.urlsplit(r["url"]).hostname or host).lower()
+    own_domains = {registrable(host), registrable(final)}
+
+    def owners(h):
+        if h in (f"github.com/{owner}", host, final):
+            return True
+        base = registrable(h)
+        return base in own_domains or re.sub(r"[^a-z0-9]", "", owner) in re.sub(r"[^a-z0-9]", "", base.split(".")[0])
+
+    hosts = [h for h in r["download_hosts"] if h.lower() not in OFFICIAL_DOWNLOADS]
+    return ([h for h in hosts if not owners(h.lower())],
+            [h for h in hosts if owners(h.lower()) and h.lower() not in (host, final)])
 
 
 def allowed(host, site_host):
@@ -1332,6 +1432,7 @@ def main():
     sites = {hp: v for hp, v in all_sites.items() if watch_key(*hp) not in watched_keys}
     print(f"{len(repos)} copycat repositories, {len(sites)} websites of theirs to check")
     by_key = {r.get("key", r["host"]): r for r in results}
+    harmless = set()  # tracker keys of forks' websites that deceive nobody
     for (host, path), (repo, own_pages) in sites.items():
         key = watch_key(host, path)
         if key in by_key or (path == "/" and host in by_key):  # already found by the lookalike scan
@@ -1339,8 +1440,13 @@ def main():
             hit["markers"].insert(0, COPYCAT_MARK)
             hit.update(key=key, repo=repo)
             continue
+        fork = judged_as_fork(repos.get(repo.lower()) or {})
         r = inspect_watched(host, path, COPYCAT_MARK, repo=repo, need_marker=not own_pages,
-                            report_down=own_pages and host.endswith(".github.io"))
+                            report_down=own_pages and host.endswith(".github.io") and not fork)
+        if r and fork and not deceives(r, repo, host):
+            print(f"  {host}{path} ({repo}): a fork's site that deceives nobody; not reported")
+            harmless.add(re.sub(r"#(live|down)$", "", key).rstrip("/"))
+            continue
         if r:
             results.append(r)
             by_key[key] = r
@@ -1367,6 +1473,11 @@ def main():
             tracker.upsert(section, key, info, revive_when_online=watched)
     if not DRY_RUN:
         mark_fake_404_repos(tracker, results, {repo.lower() for repo, _own in all_sites.values()})
+        # Forks' websites listed before that deceive nobody drop off the list a few days after this
+        for key in sorted(harmless):
+            if (tracker.entry("sites", key) or {}).get("source") == "typosquat-site":
+                tracker.upsert("sites", key, {"status": "✅ a fork's site that deceives nobody (forks' sites are "
+                                                         "only listed for a fake 404 or someone else's downloads)"})
     tracker.save()
     summary(f"\n{new} new lookalike sites or articles found ({len(results)} matching in total).")
 

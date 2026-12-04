@@ -49,6 +49,7 @@ MALICIOUS = {
     "fake_release": "its release ships something else than it shows",  # typosquat watch
     "fake_404": "its site serves a fake 404",  # lookalike-site watch
     "unreleased_version": "passes off an unreleased version as official",  # upstream typosquat watch
+    "misleading_readme": "its README misleads people",  # typosquat watch, forks (malicious_forks.py)
 }
 # The per-finding issues the watches used to open: label -> marker pattern
 OLD_ISSUES = {
@@ -380,7 +381,10 @@ def render(state):
         "project's own malware checks), repositories whose website serves a fake 404, copies whose release claims "
         "another version than the code it ships or whose version changes suddenly between releases, and "
         "copies whose release ships an app that isn't the one it shows (another version, or built from "
-        "other code than its tag). "
+        "other code than its tag). Forks of this repository (forks of forks too) are listed only when "
+        "one of these makes them malicious, or when their README sends people to downloads or makes false "
+        "claims that this repository's README doesn't; their websites only for a fake 404 or someone else's "
+        "downloads. "
         f"Entries deleted or made private for {HANDLED_DAYS} day{'s' if HANDLED_DAYS != 1 else ''} move to "
         "*Dismissed or handled* (and are listed again if they come back online). "
         f"Entries no watch has seen for {FORGET_DAYS} days, or resolved for {RESOLVED_DAYS} days, "

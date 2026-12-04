@@ -20,6 +20,7 @@ on:
       - .github/scripts/typosquat_sites.py
       - .github/scripts/typosquat_watch.py
       - .github/scripts/lookalike_malware.py
+      - .github/scripts/malicious_forks.py
   workflow_dispatch:
     inputs:
       dry_run:
@@ -67,6 +68,16 @@ jobs:
       - name: Install ClamAV
         uses: ./.github/actions/setup-clamav
         continue-on-error: true
+
+      # Results of the fork checks (malicious_forks.py), so later runs only check forks that changed.
+      # Losing it only means the forks are checked again, a few per run.
+      - name: Restore the fork check results
+        uses: actions/cache/restore@v4
+        with:
+          path: .fork-watch-cache
+          key: fork-watch-upstream-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          restore-keys: fork-watch-upstream-
+          enableCrossOsArchive: true
 
       - name: Scan for lookalikes of Dortania's OpenCore Legacy Patcher
         env:
@@ -176,6 +187,15 @@ jobs:
           MALWARE_RELEASES: "1"
           MALWARE_ASSET_BUDGET_GB: "8"
           MALWARE_RESCAN_DAYS: "7"
+          # Malicious forks (malicious_forks.py): every fork of Dortania's repository (forks of forks
+          # too; BridgePatcher's own forks are the Typosquat watch's) with releases or pushes of its
+          # own is checked for malware, releases that hide what they are, and a README that misleads
+          # (download links or false claims the original's README doesn't have). Malicious ones are
+          # listed in the warning issue, and so are forks whose website serves a fake 404. Results are
+          # cached, so only forks that changed are checked again: at most FORK_CHECKS_PER_RUN per run
+          # (newest pushes first) and FORK_MALWARE_SCANS_PER_RUN malware scans on top of the above.
+          FORK_CHECKS_PER_RUN: "100"
+          FORK_MALWARE_SCANS_PER_RUN: "3"
           # Entries not seen for this many days are removed from the list
           FORGET_DAYS: "365"
           # Entries taken down (🔴) this many days in a row move to the handled section
@@ -184,6 +204,14 @@ jobs:
             - **OpenCore Legacy Patcher** by Dortania: https://github.com/dortania/OpenCore-Legacy-Patcher and https://dortania.github.io/OpenCore-Legacy-Patcher/
             - **BridgePatcher** (formerly OpenCore Legacy Patcher T2, not affiliated with Dortania): https://github.com/bridgepatcher/BridgePatcher and https://bridgepatcher.github.io/ . Anything else still called "OpenCore Legacy Patcher T2" or "OCLP-T2" is not official.
         run: python .github/scripts/upstream_typosquat_watch.py
+
+      - name: Save the fork check results
+        if: ${{ always() && hashFiles('.fork-watch-cache/*.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .fork-watch-cache
+          key: fork-watch-upstream-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          enableCrossOsArchive: true
 
       - name: Mark the scan as done
         id: done
