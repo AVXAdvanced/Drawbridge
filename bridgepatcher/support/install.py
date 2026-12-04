@@ -569,7 +569,6 @@ class tui_disk_installation:
         # BOOTx64.efi installs remove System/Library/CoreServices, so there is nothing to label
         if (mount_path / Path("System/Library/CoreServices")).exists():
             logging.info("Adding boot picker label")
-            is_release = (self.constants.commit_info[0] or "").startswith("refs/tags")
             label = f"BridgePatcher ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})"
             try:
                 self._write_disk_label(label, mount_path / Path("System/Library/CoreServices"))
