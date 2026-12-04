@@ -129,7 +129,6 @@ To run the project from source, see here: [Build and run from source](./SOURCE.m
     * work on payload tools
 * [zkennedy137](https://github.com/zkennedy137)
     * testing, documenting, and fixing issues with unsupported T2 Macs
-    * writing the Spoof-VMM kext so unsupported T2 Macs can get further at booting macOS 26 and 15 on unsupported hardware
 * [gandolf243](https://github.com/gandolf243)
     * UI redesign
     * fixing some bugs, testing and documenting issues
@@ -150,8 +149,6 @@ To run the project from source, see here: [Build and run from source](./SOURCE.m
     * Main author of BridgePatcher
     * Adding support for unsupported T2 Macs
     * Help troubleshooting, determining fixes, fixing security vulnerabilities and writing patches
-* [YBronst](https://github.com/YBronst/OCLP-Plus)
-    * for fixing modern wireless on macOS 26 Tahoe
 * [pyquick](https://github.com/pyquick) and [hackdoc](https://github.com/hackdoc)
     * [improving support for Metallibs on macOS 26 Tahoe on unsupported non-T2 Macs](https://github.com/hackdoc/OCLP-R)
 * [stephandeutsch](https://github.com/stephandeutsch)
@@ -169,8 +166,6 @@ To run the project from source, see here: [Build and run from source](./SOURCE.m
     * [fix Unsupported Mantissa speed kernel panics on T2 MacBooks](https://github.com/GUTY345/OpenCore-Legacy-patcher-t2chip-fixBugs/tree/main)
 * [laobamac](https://github.com/laobamac)
     * [SimpleHDA](https://github.com/laobamac/SimpleHDA), which restores audio on macOS 26 Tahoe for the iMac19,1 and iMac19,2 without root patching (downloaded from laobamac's releases while building OpenCore, not bundled)
-* Ronan LE MEILLAT
-    * work on CI workflows and repository automation
 <!-- credit-autofix: new contributors are added above this line -->
 * [EduCovas](https://github.com/covasedu)
   * macOS Tahoe patch set
