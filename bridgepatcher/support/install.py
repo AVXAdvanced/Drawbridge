@@ -570,7 +570,7 @@ class tui_disk_installation:
         if (mount_path / Path("System/Library/CoreServices")).exists():
             logging.info("Adding boot picker label")
             is_release = (self.constants.commit_info[0] or "").startswith("refs/tags")
-            label = f"BridgePatcher {self.constants.patcher_version}{'' if is_release else ' Nightly'} ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})"
+            label = f"BridgePatcher ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})"
             try:
                 self._write_disk_label(label, mount_path / Path("System/Library/CoreServices"))
             except Exception as label_error:
