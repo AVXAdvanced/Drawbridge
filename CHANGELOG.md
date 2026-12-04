@@ -1,4 +1,7 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000005.4 - 4.0.0 alpha 20.5.4
+This release fixes an issue where when adding the disk label for OpenCore, it was adding BridgePatcher alongside its used version number, whose version number is very long and makes it overall hard to navigate inside the boot picker from where to boot. Now, the disk label says BridgePatcher (SSD), BridgePatcher (HDD) or BridgePatcher (SD card) only to avoid having extreme long labels that are endlessly long
+
 ## 4.0.0.2000005.3 - 4.0.0 alpha 20.5.3
 This release:
 - fixes a bug where on macOS 26 Tahoe, some notifications showed with an empty image instead of BridgePatcher's
