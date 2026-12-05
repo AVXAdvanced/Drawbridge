@@ -128,7 +128,7 @@ class ReleaseGuard:
             API_URL.format(repo=self.repo),
             headers={
                 "Accept":               "application/vnd.github+json",
-                "User-Agent":           "bridgepatcher-release-guard",
+                "User-Agent":           f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0/BridgePatcher/{self._read_local_version()}",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )
