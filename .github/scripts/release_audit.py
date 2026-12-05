@@ -209,7 +209,7 @@ def cmd_tree(a):
         "compliance": check_script(a.checker, a.target, "check_license_compliance.py"),
         "kext_licenses": check_script(a.checker, a.target, "check_kext_licenses.py"),
         "malware_patterns": check_malware_patterns(a.checker, a.target),
-        "clamav_tree": clamav(a.target, ["--exclude-dir=^/scan/\\.git$", "--max-filesize=200M", "--max-scansize=400M"]),
+        "clamav_tree": clamav(a.target, ["--exclude-dir=^/scan/\\.git$", "--max-filesize=2047M", "--max-scansize=4000M"]),
     }
     write_json(a.out, out)
     for k, v in out.items():
