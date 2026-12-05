@@ -21,6 +21,14 @@ on:
       - .github/scripts/typosquat_watch.py
       - .github/scripts/lookalike_malware.py
       - .github/scripts/malicious_forks.py
+      - .github/scripts/lookalike_triage.py
+  # Triage (lookalike_triage.py), without a scan: a maintainer's /dismiss or /undismiss comment on one of
+  # the tracker issues, or a false-positive / allowlisted label on an issue disputing an entry,
+  # regenerates the tracker issues (this one's and BridgePatcher's) right away
+  issue_comment:
+    types: [created]
+  issues:
+    types: [labeled, unlabeled]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -33,11 +41,14 @@ permissions:
   issues: write
 
 concurrency:
-  group: upstream-typosquat-watch
+  # Triage runs get a group of their own: a pending run is replaced by the next one in its group, and
+  # a dismissal must never cancel a queued scan (or the other way round)
+  group: ${{ (github.event_name == 'issue_comment' || github.event_name == 'issues') && 'lookalike-triage' || 'upstream-typosquat-watch' }}
   cancel-in-progress: false
 
 jobs:
   scan:
+    if: ${{ github.event_name != 'issue_comment' && github.event_name != 'issues' }}
     runs-on: windows-latest
     # A failure here doesn't fail the run on its own: the Linux fallback job below takes over, and
     # the run fails only if that fails too
@@ -80,7 +91,8 @@ jobs:
           enableCrossOsArchive: true
 
       - name: Scan for lookalikes of Dortania's OpenCore Legacy Patcher
-        env:
+        # The same settings render the issues in the triage job below
+        env: &scan_env
           GH_TOKEN: ${{ github.token }}
           UPSTREAM_REPO: dortania/OpenCore-Legacy-Patcher
           ISSUE_REPO: ${{ github.repository }}
@@ -228,3 +240,44 @@ jobs:
     timeout-minutes: 120
     env: *env
     steps: *steps
+
+  # Applies maintainers' dismissals and regenerates the tracker issues without scanning (see
+  # lookalike_triage.py). Only maintainers' comments and labels trigger it; issue text is only matched
+  # against listed names, never run or put into a command.
+  triage:
+    if: >-
+      ${{ (github.event_name == 'issue_comment' && !github.event.issue.pull_request
+           && (contains(github.event.comment.body, '/dismiss') || contains(github.event.comment.body, '/undismiss'))
+           && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+       || (github.event_name == 'issues'
+           && contains(fromJSON('["false-positive", "allowlisted"]'), github.event.label.name)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+      TRIAGE_ONLY: "true"
+      # What labels dismissed, for the reply (a file in the checkout, never committed)
+      TRIAGE_REPORT: triage-report.jsonl
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Regenerate the upstream tracker issues
+        env: *scan_env
+        run: python .github/scripts/upstream_typosquat_watch.py
+
+      - name: Regenerate the BridgePatcher tracker issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORIGINAL_REPO: ${{ github.repository }}
+        run: python .github/scripts/lookalike_triage.py bridgepatcher
+
+      - name: Answer the dispute issue
+        if: ${{ github.event_name == 'issues' && github.event.action == 'labeled' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORIGINAL_REPO: ${{ github.repository }}
+        run: python .github/scripts/lookalike_triage.py reply

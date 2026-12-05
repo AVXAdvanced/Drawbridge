@@ -32,14 +32,17 @@ os.environ["ORIGINAL_REPO"] = UPSTREAM
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lookalike_malware  # noqa: E402
+import lookalike_triage as triage  # noqa: E402
 import malicious_forks  # noqa: E402
 import typosquat_sites as ts  # noqa: E402
 from bridgepatcher_tracker import status_of  # noqa: E402
 from typosquat_watch import (assess, cell_text, contains_name, fake_release, fake_version, get, looks_like,  # noqa: E402
-                             paginate, post, release_version, releases, request, says_unofficial, summary, variants,
-                             version_jump, version_key)
+                             non_affiliation_notice, paginate, post, readme_text, release_version, releases, request,
+                             says_unofficial, summary, variants, version_jump, version_key)
 
 DRY_RUN = os.environ.get("DRY_RUN", "true").lower() == "true"
+# Triage run (lookalike_triage.py): apply maintainers' dismissals and regenerate the issues, no scan
+TRIAGE_ONLY = os.environ.get("TRIAGE_ONLY", "false").lower() == "true"
 REPO_NAMES = os.environ.get("REPO_NAMES", UPSTREAM.split("/")[1]).split()
 ALLOW_OWNERS = {s.lower() for s in os.environ.get("ALLOWLIST_OWNERS", "").split()}
 ALLOW_REPOS = {s.lower() for s in os.environ.get("ALLOWLIST_REPOS", "").split()}
@@ -115,6 +118,22 @@ def readme_download_links(full):
     except Exception:
         return []
     return ts.readme_download_links(text, full, {UPSTREAM, ISSUE_REPO}, README_OK_HOSTS)
+
+
+@functools.cache
+def original_readmes():
+    """README texts a lookalike's README may be copied from: upstream's and this project's."""
+    return tuple(readme_text(r) or "" for r in (UPSTREAM, ISSUE_REPO))
+
+
+def disclaims(full, names):
+    """The non-affiliation notice a repository's README has added (see non_affiliation_notice()), or ""."""
+    return non_affiliation_notice(readme_text(full) or "", names, original_readmes())
+
+
+# What a notice has to name to count: upstream (or BridgePatcher, for repos using its former name)
+UPSTREAM_NAMES = ("dortania", "opencore legacy patcher", "opencore-legacy-patcher", "oclp")
+FORMER_NAME_NAMES = ("bridgepatcher", "bridge patcher")
 
 
 def impersonation_words(name):
@@ -272,6 +291,10 @@ def evaluate_repo(full, owner_sq, root, up_owner, extended=False, prior=None):
     bad = malicious_releases(full, prior) if assets else dict.fromkeys(MALICIOUS_FIELDS, "")
     bad.update(malware(full, prior))
     why = [bad[k] for k in MALICIOUS_FIELDS if bad.get(k)]
+    # A README that now says clearly it isn't affiliated takes a repository off the list (like
+    # renaming it does), unless it's malicious: it then moves to "No longer imitating or reachable"
+    if not why and disclaims(full, FORMER_NAME_NAMES if former else UPSTREAM_NAMES):
+        return None
     return {**bad,
             "reasons": cell("; ".join(why + reasons + signals), 400 if why else 160),
             "owner": gh_account(repo["owner"]["login"]),
@@ -303,7 +326,10 @@ def fork_release_checks(full, _prior):
     official version that wasn't out yet, without saying it's an experimental or unofficial build
     (a fork's labelled early build of the next version is fine). It lists the fork with a warning,
     not as malicious."""
-    return {"unofficial_version": unreleased_version(full, honest_ok=True)}
+    warning = unreleased_version(full, honest_ok=True)
+    if warning and disclaims(full, UPSTREAM_NAMES):
+        warning = ""  # its README says clearly that it's unofficial
+    return {"unofficial_version": warning}
 
 
 def scan_forks(known, found):
@@ -407,7 +433,8 @@ def gone_repo_status(full):
         offline = public_offline(full)
         if data.get("fork") and not offline:
             return None
-        return offline or (repo_status(data) + " · no longer matches (renamed, or downloads removed)")
+        return offline or (repo_status(data) + " · no longer matches (renamed, downloads removed, or its README "
+                           "now says it isn't affiliated)")
     return "status unknown"
 
 
@@ -997,11 +1024,78 @@ def prune_taken_down(state, seen):
 def load_state(body):
     m = STATE_RE.search(body or "")
     if not m:
-        return {"sites": {}, "repos": {}, "spam": {}, "watch": {}, "parked": {}, "handled": {}}
+        return {"sites": {}, "repos": {}, "spam": {}, "watch": {}, "parked": {}, "handled": {}, "dismissed": {}}
     state = json.loads(base64.b64decode(m.group(1)))
-    for k in ("sites", "repos", "spam", "watch", "parked", "handled"):
+    for k in ("sites", "repos", "spam", "watch", "parked", "handled", "dismissed"):
         state.setdefault(k, {})
     return state
+
+
+def apply_dismissals(state, issues):
+    """Entries maintainers dismissed (see lookalike_triage.py): /dismiss in one of the issues (/undismiss
+    lists it again), or a false-positive / allowlisted label on an issue disputing it (removing the label
+    lists it again). Dismissed entries leave the lists and are never listed again; they're shown under
+    *Dismissed*. Rebuilt on every run from the comments and labels, so a dismissal made while a scan was
+    running isn't lost. Returns what labels dismissed: {issue number: [names]}."""
+    old = state.get("dismissed") or {}
+
+    def find(key):
+        for kind in ("sites", "repos", "spam", "other", "handled"):
+            for k, e in state[kind].items():
+                if k.lower() == key:
+                    return (e.get("kind", "repos") if kind == "handled" else kind), k, e
+        return None
+
+    new = {}
+
+    def dismiss(key, reason, by, on, via=""):
+        hit, prev = find(key), old.get(key) or {}
+        kind, name, e = hit or (prev.get("kind", "repos"), prev.get("name") or key, {})
+        new[key] = {"name": name, "kind": kind, "fork": bool(e.get("fork") or prev.get("fork")),
+                    "reason": cell(reason or "dismissed", 200), "by": by, "on": on, **({"via": via} if via else {})}
+
+    for verb, key, reason, by, on in triage.commands(paginate, ISSUE_REPO, issues):
+        if verb == "dismiss":
+            dismiss(key, reason, by, on)
+        else:
+            new.pop(key, None)
+    by_label = {}
+    for issue, names in triage.labelled(paginate, ISSUE_REPO, (LABEL, FORK_LABEL)):
+        for key in sorted(names):
+            hit = find(key)
+            if key in new or not (hit or old.get(key, {}).get("via")):
+                continue  # dismissed already, or not one of this tracker's entries
+            dismiss(key, f"false positive (#{issue['number']})", "label",
+                    (issue.get("closed_at") or issue.get("updated_at") or "")[:10], f"#{issue['number']}")
+            if hit:
+                by_label.setdefault(issue["number"], []).append(new[key]["name"])
+    state["dismissed"] = new
+    for kind in ("sites", "repos", "spam", "other", "handled"):
+        for k in [k for k in state.get(kind) or {} if k.lower() in new]:
+            del state[kind][k]
+    return by_label
+
+
+def undismissed(state, found):
+    """found without the entries maintainers dismissed."""
+    return {k: v for k, v in found.items() if k.lower() not in state.get("dismissed", {})}
+
+
+def dismissed_section(state, forks):
+    gone = {d["name"]: d for d in (state.get("dismissed") or {}).values() if bool(d.get("fork")) == forks}
+    if not gone:
+        return []
+    out = ["", f"<details><summary>Dismissed by maintainers ({len(gone)})</summary>", "",
+           "| Name | Why | By | Since |", "|---|---|---|---|"]
+    out += [f"| `{n}` | {d.get('reason', '—')} | {d.get('by', '—')} | {d.get('on', '—')} |" for n, d in sorted(gone.items())]
+    return out + ["", "</details>"]
+
+
+TRIAGE_NOTE = ("**Disputes:** if an entry is wrong, leave a comment or open an issue naming it. Maintainers comment "
+               "`/dismiss <name> <reason>` here (or `/undismiss <name>`), or label the dispute issue `false-positive` "
+               "or `allowlisted`: the entry leaves the list right away and isn't listed again. A repository that "
+               "renames away from the name, or adds a clear notice to its README that it isn't affiliated with "
+               f"{PROJECT}, leaves the list on the next scan unless it's malicious.")
 
 
 def merge(store, found):
@@ -1127,7 +1221,8 @@ def render(state, seen, forks_issue=None):
         if any(mentioned(state, e) for e in repos.values()):
             out += ["", f"If you were mentioned: your repository's name imitates {PROJECT}, so it's listed here "
                     "to keep visitors from mistaking it for the official one. A listing isn't an accusation. "
-                    "If that's not what you intended, renaming the repository takes it off the list."]
+                    "If that's not what you intended, renaming the repository or adding a clear notice to its "
+                    f"README that it isn't affiliated with {PROJECT} takes it off the list."]
             if any(mentioned(state, e) and is_malicious(e) for e in repos.values()):
                 out += ["", ("If your repository is marked 🐛 malicious: please delete it. It contains malware, or its "
                              f"releases present themselves as something they aren't, which puts people installing {PROJECT} at risk. "
@@ -1144,7 +1239,10 @@ def render(state, seen, forks_issue=None):
         out += [f"| `{r}` | {e.get('status', '—')} | {e.get('owner', '—')} | {e['reasons']} | {e['first_seen']} "
                 f"| {e['last_seen']} |" for r, e in sorted(spam.items())]
     out += gone_section(gone_sites, gone_repos)
+    out += dismissed_section(state, forks=False)
     out += [
+        "",
+        TRIAGE_NOTE,
         "",
         "<sub>Found with automated checks: lookalike domain names (typos, reordered words, added words "
         "like \"download\"), addresses on hosting platforms, certificate-transparency logs, newly registered "
@@ -1207,8 +1305,9 @@ def render_forks(state, seen, typosquat_issue=None):
         if any(mentioned(state, e) for e in repos.values()):
             out += ["", ("If you were mentioned: your fork is listed for the reason in its row, not for its name or "
                          "for publishing your own builds. Once that's fixed (for example marking the release as a "
-                         "pre-release or saying in it that it's an experimental build), it leaves the list on a "
-                         "later run. If the entry is wrong, leave a comment.")]
+                         "pre-release, saying in it that it's an experimental build, or a clear notice in your README "
+                         "that the fork is unofficial), it leaves the list on a later run. If the entry is wrong, "
+                         "leave a comment.")]
     else:
         out.append("None found right now.")
     if sites:
@@ -1222,7 +1321,10 @@ def render_forks(state, seen, typosquat_issue=None):
                          "host's standard one. A site is deployed there, passes for offline, and can switch to real "
                          "content at any moment.")]
     out += gone_section(gone_sites, gone_repos)
+    out += dismissed_section(state, forks=True)
     out += [
+        "",
+        TRIAGE_NOTE,
         "",
         (f"<sub>Found by walking the fork network of {UPSTREAM} (forks of forks too; BridgePatcher's own forks are "
          "left to its tracker issue). Forks with code or releases of their own are scanned for malware (ClamAV and "
@@ -1328,16 +1430,21 @@ def main():
         summary(f"The warning issue #{tracker['number']} is closed, so the scan is paused. Reopen it to resume.")
         return
     state = load_state(tracker["body"] if tracker else "")
+    forks_issue = find_tracker(FORK_LABEL, FORK_MARKER)
+    by_label = apply_dismissals(state, [i for i in (tracker, forks_issue) if i])
+    if TRIAGE_ONLY:
+        return triage_only(state, tracker, forks_issue, by_label)
 
     found_sites, found_repos = scan_sites(state["watch"]), scan_repos(state["repos"])
     found_repos.update(scan_forks(state["repos"], found_repos))
-    found_spam = scan_spam(set(found_repos))
+    found_sites, found_repos = undismissed(state, found_sites), undismissed(state, found_repos)
+    found_spam = undismissed(state, scan_spam(set(found_repos)))
     seen = {"sites": set(found_sites), "repos": set(found_repos), "spam": set(found_spam)}
-    found_sites.update(scan_copycat_sites(found_repos))
+    found_sites.update(undismissed(state, scan_copycat_sites(found_repos)))
     fork_sites, harmless, fake_404 = scan_fork_sites(found_repos, {k.lower() for k in found_sites})
-    found_sites.update(fork_sites)
+    found_sites.update(undismissed(state, fork_sites))
     seen["sites"] = set(found_sites)
-    for full, why in sorted(fake_404.items()):  # forks whose site serves a fake 404 are malicious
+    for full, why in sorted(undismissed(state, fake_404).items()):  # forks whose site serves a fake 404 are malicious
         entry = found_repos.get(full) or fork_entry(full, {"parent": ""})
         if entry and not entry.get("fake_404"):
             entry["fake_404"] = why
@@ -1350,7 +1457,7 @@ def main():
         state["sites"].pop(k, None)
     state.pop("copies", None)  # harmless fork sites used to be listed as unofficial copies
     old_other = state.get("other") or {}
-    state["other"] = scan_other_sites(old_other, {r.lower() for r in found_repos})
+    state["other"] = undismissed(state, scan_other_sites(old_other, {r.lower() for r in found_repos}))
     new_other = [h for h, e in state["other"].items() if e.get("auto") and h not in old_other]
     new_sites = merge(state["sites"], found_sites)
     now_malicious = sorted(r for r, e in found_repos.items()
@@ -1363,7 +1470,7 @@ def main():
     removed = prune_taken_down(state, seen)
     if tracker and not DRY_RUN:
         to_mention(state, new_repos, sorted(seen["repos"]))  # before render(): mentions go in the tables
-    forks_issue = find_tracker(FORK_LABEL, FORK_MARKER)
+    state["seen"] = {kind: sorted(keys) for kind, keys in seen.items()}  # for triage_only()
     body = render(state, seen, (forks_issue or {}).get("number"))
     forks_body = render_forks(state, seen, (tracker or {}).get("number"))
     for text in (body, forks_body):
@@ -1435,6 +1542,24 @@ def main():
         if lines:
             post(f"/repos/{ISSUE_REPO}/issues/{issue['number']}/comments",
                  {"body": "\n".join(["**New entries found today:**", "", *lines, "", "The list above has been updated."])})
+
+
+def triage_only(state, tracker, forks_issue, by_label):
+    """A triage run (lookalike_triage.py): the issues are regenerated with the latest dismissals, from
+    what the last scan saw, without scanning. Notes what labels dismissed for the reply."""
+    triage.report(PROJECT, by_label)
+    if DRY_RUN or not tracker:
+        return
+    seen = {kind: set(state.get("seen", {}).get(kind) or []) for kind in ("sites", "repos", "spam")}
+    if not any(seen.values()):  # issue written before "seen" was kept: everything still listed counts
+        seen = {kind: {k for k, e in state[kind].items() if not taken_down(e)} for kind in seen}
+    for issue, text, title in ((tracker, render(state, seen, (forks_issue or {}).get("number")), TITLE),
+                               (forks_issue, render_forks(state, seen, tracker["number"]), FORK_TITLE)):
+        if issue and issue["state"] != "closed" and text != issue["body"]:
+            status, _, _ = request("PATCH", f"/repos/{ISSUE_REPO}/issues/{issue['number']}", {"body": text, "title": title})
+            if status >= 300:
+                raise SystemExit(f"Could not update #{issue['number']} (HTTP {status})")
+    summary(f"Triage: issues regenerated; {sum(len(v) for v in by_label.values())} entries dismissed by labels.")
 
 
 def open_issue(label, description, title, body, what):

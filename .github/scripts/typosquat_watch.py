@@ -1223,6 +1223,31 @@ def says_unofficial(rel):
     return bool(rel.get("prerelease")) or bool(SELF_LABELLED.search(fold(text)))
 
 
+# A README's notice that a repository isn't the project or isn't affiliated with it
+NOT_AFFILIATED = re.compile(r"\b(?:(?:not|isn'?t|is\s+not|in\s+no\s+way)\s+(?:officially\s+)?"
+                            r"(?:affiliated|associated|endorsed|connected)|unaffiliated|unofficial|not\s+(?:an?\s+|the\s+)?official)\b",
+                            re.IGNORECASE)
+
+
+def non_affiliation_notice(text, names, originals=()):
+    """A clear notice in a README that the repository isn't affiliated with the project or isn't official
+    ("not affiliated with Dortania", "an unofficial fork of OpenCore Legacy Patcher"), or "". It must be
+    within 200 characters of one of names (lowercase), and its sentence must not come from one of the
+    originals (README texts it may have been copied from, e.g. a fork's copy of BridgePatcher's own
+    notice about Dortania)."""
+    t, copied = fold(text or ""), [fold(o) for o in originals]
+    for m in NOT_AFFILIATED.finditer(t):
+        window = t[max(0, m.start() - 200):m.end() + 200]
+        if not any(n in window for n in names):
+            continue
+        start = max(t.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+        ends = [i for i in (t.find(c, m.end()) for c in ".!?\n") if i != -1]
+        sentence = t[start:min(ends) if ends else len(t)].strip(" *_>#-")
+        if sentence and not any(sentence in o for o in copied):
+            return sentence[:160]
+    return ""
+
+
 def hides_version(said, real, rel):
     """other_version() for a release's claim, except an early build of a newer version that the release
     itself labels as one (says_unofficial()): "Release 3.0.0 - Experimental Fork" built from code that
