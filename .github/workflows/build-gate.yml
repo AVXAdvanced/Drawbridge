@@ -36,7 +36,9 @@
 #                                           found outside this repository). Reports about
 #                                           outside sites or repos (also labelled impersonation,
 #                                           misattributed-article, typosquat, typosquat-site,
-#                                           upstream-typosquat or lookalike-tracker) don't block.
+#                                           upstream-typosquat, upstream-lookalike-forks or
+#                                           lookalike-tracker or bridgepatcher-lookalikes)
+#                                           don't block.
 #                  build-blocked            a maintainer stops all builds by hand.
 #                The License Guard issue is not listed: the license job above re-checks the
 #                commit itself, which is stricter and lets fixes build.
@@ -190,7 +192,7 @@ jobs:
               // Reports about outside sites or repos spreading malware share the label, but
               // they aren't about this repository's code, so they don't block the build.
               { label: 'malware', why: 'Malware delivery reported',
-                except: ['impersonation', 'misattributed-article', 'typosquat', 'typosquat-site', 'upstream-typosquat', 'lookalike-tracker'] },
+                except: ['impersonation', 'misattributed-article', 'typosquat', 'typosquat-site', 'upstream-typosquat', 'upstream-lookalike-forks', 'lookalike-tracker', 'bridgepatcher-lookalikes'] },
               { label: 'build-blocked', why: 'Builds blocked by a maintainer' },
             ];
             const found = [];

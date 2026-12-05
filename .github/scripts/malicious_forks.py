@@ -7,9 +7,10 @@ copy and change the code. But to a visitor a fork looks just like the original, 
 easy way to pass something else off as the real thing. So every fork in the network (forks of forks
 too) is checked for what makes a repository malicious elsewhere in the watches:
   - malware in its code or in the assets of its latest release (lookalike_malware.py)
-  - releases that hide what they are: the release checks the watch passes in (another version than
-    their code, a sudden version change, an app that isn't the one the release shows, an unreleased
-    version passed off as official)
+  - releases that hide what they are: the release checks the watch passes in (for BridgePatcher's
+    forks: another version than their code, a sudden version change, an app that isn't the one the
+    release shows; for upstream's forks only an unreleased version passed off as official, which
+    upstream_typosquat_watch.py lists as a warning)
   - a README that misleads: download links the original's README doesn't have (installers, file
     hosts, other GitHub accounts, anything labelled as a download), or a false claim about
     Dortania's OpenCore Legacy Patcher (typosquat_sites.FALSE_CLAIMS) that the original doesn't make
@@ -185,7 +186,10 @@ def scan(root, release_checks, check_fields, official=(), ok_hosts=(), skip=(), 
         rec = dict(cache.get(full) or {k: v for k, v in (prior(full) or {}).items()
                                         if k in ("release_assets", "malware_scan")})
         oid = ((node.get("defaultBranchRef") or {}).get("target") or {}).get("oid") or ""
-        changed = rec.get("head") != oid or rec.get("releases") != release_key(node)
+        # A check the record has no result for yet (a newly added one) counts as a change too
+        has_releases = bool((node.get("releases") or {}).get("totalCount"))
+        changed = (rec.get("head") != oid or rec.get("releases") != release_key(node)
+                   or (has_releases and any(k not in rec for k in check_fields)))
         if changed and checks > 0 and head:
             checks -= 1
             ahead = (node.get("pushedAt") or "") > (node.get("createdAt") or "") and own_commits(full, head, oid) is not False
@@ -247,6 +251,6 @@ def scan(root, release_checks, check_fields, official=(), ok_hosts=(), skip=(), 
         # Forks the walk didn't list are gone (deleted, made private) unless the walk was cut short
         save_cache(root, {**({} if complete else cache), **records})
     for full, why in sorted(found.items()):
-        print(f"  malicious fork {full}: " + "; ".join(why[k] for k in fields if why.get(k)))
+        print(f"  listed fork {full}: " + "; ".join(why[k] for k in fields if why.get(k)))
     return found, complete
 
