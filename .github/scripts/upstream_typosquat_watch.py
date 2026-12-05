@@ -38,7 +38,7 @@ import typosquat_sites as ts  # noqa: E402
 from bridgepatcher_tracker import status_of  # noqa: E402
 from typosquat_watch import (assess, cell_text, contains_name, fake_release, fake_version, get, looks_like,  # noqa: E402
                              non_affiliation_notice, paginate, post, readme_text, release_version, releases, request,
-                             says_unofficial, summary, variants, version_jump, version_key)
+                             says_unofficial, shipped_version, summary, variants, version_jump, version_key)
 
 DRY_RUN = os.environ.get("DRY_RUN", "true").lower() == "true"
 # Triage run (lookalike_triage.py): apply maintainers' dismissals and regenerate the issues, no scan
@@ -64,6 +64,9 @@ FORGET_DAYS = int(os.environ.get("FORGET_DAYS", "365"))
 # this many days in a row move to the "no longer imitating or reachable" section, and are listed
 # again if they come back. The delay keeps a short outage from moving an entry.
 TAKEDOWN_DAYS = int(os.environ.get("TAKEDOWN_DAYS", "1"))
+# A branch whose last commit is at most this many days older than a release counts as what the release
+# may have been built from (see built_from())
+BUILD_DAYS = int(os.environ.get("BUILD_DAYS", "2"))
 OFFICIAL_SOURCES = os.environ.get("OFFICIAL_SOURCES", "").strip()
 PROJECT = os.environ.get("PROJECT_NAME", "OpenCore Legacy Patcher")
 # GitHub users mentioned once, in a comment when the warning issue is first created
@@ -166,13 +169,62 @@ def official_versions(repo):
     return tuple(out)
 
 
+def built_from(full, rel, when):
+    """The commits a lookalike's release may have been built from: its tag, the branch or commit it
+    targets, and the last commit of each branch updated shortly before it was published (BUILD_DAYS).
+    The branches matter because a workflow may build one branch and tag another, e.g. a build of a
+    patch branch whose tag GitHub put on the default branch."""
+    refs = [rel["tag_name"], rel.get("target_commitish") or ""]
+    since = (datetime.date.fromisoformat(when) - datetime.timedelta(days=BUILD_DAYS)).isoformat()
+    for branch in (get(f"/repos/{full}/branches?per_page=30") or [])[:30]:
+        name = urllib.parse.quote(branch.get("name") or "", safe="")
+        head = get(f"/repos/{full}/commits?sha={name}&since={since}T00:00:00Z&until={when}T23:59:59Z&per_page=1")
+        if head:
+            refs.append(head[0]["sha"])
+    return list(dict.fromkeys(r for r in refs if r))
+
+
+def upstream_base(full, ref):
+    """The newest commit of upstream's default branch in a lookalike's history at ref, or None. Forks
+    share upstream's commits, so GitHub's compare finds it; for copies outside the fork network, the
+    lookalike's newest commits are looked up in upstream one by one."""
+    sha = (get(f"/repos/{full}/commits/{urllib.parse.quote(ref, safe='')}") or {}).get("sha")
+    if not sha:
+        return None
+    branch = (get(f"/repos/{UPSTREAM}") or {}).get("default_branch") or "main"
+    cmp = get(f"/repos/{UPSTREAM}/compare/{urllib.parse.quote(branch, safe='')}...{sha}")
+    if cmp:
+        return (cmp.get("merge_base_commit") or {}).get("sha")
+    for c in get(f"/repos/{full}/commits?sha={sha}&per_page=30") or []:
+        if get(f"/repos/{UPSTREAM}/commits/{c['sha']}"):
+            return c["sha"]
+    return None
+
+
+def upstream_development_version(full, rel, claim, when):
+    """Does a lookalike's release only carry the version upstream's own code already had? Upstream sets
+    the next version in constants.py long before releasing it (main said "3.0.0" months before the first
+    3.0.0 release candidate), so a fork that builds upstream's code gets that version without claiming
+    anything. That's the case when the code the release was built from (built_from()) says the claimed
+    version and so does upstream's code where the lookalike's history meets upstream's. Returns that
+    upstream commit or ""."""
+    for ref in built_from(full, rel, when):
+        if version_key(shipped_version(full, ref) or "") != claim:
+            continue
+        base = upstream_base(full, ref)
+        if base and version_key(shipped_version(UPSTREAM, base) or "") == claim:
+            return base
+    return ""
+
+
 def unreleased_version(full, limit=5, honest_ok=False):
     """Does one of a lookalike's latest releases claim a version that wasn't officially out on the day
     it was published, e.g. "3.0.0" from a development snapshot months before upstream's first 3.0.0
     release candidate? That passes an unfinished build off as an official release. Versions are
     compared with upstream's and this project's releases and tags (copies of BridgePatcher's own
     versions are the BridgePatcher watch's business). honest_ok: releases that say themselves they
-    aren't official (says_unofficial()) don't count. Returns the reason or ""."""
+    aren't official (says_unofficial()) don't count, nor releases that only carry the version upstream's
+    own code already had (upstream_development_version()). Returns the reason or ""."""
     official, ours = official_versions(UPSTREAM), official_versions(ISSUE_REPO)
     if not official:
         return ""  # couldn't read the official versions: don't judge
@@ -185,6 +237,10 @@ def unreleased_version(full, limit=5, honest_ok=False):
             continue
         if any(k[:3] == claim[:3] and k >= claim and d <= when for k, _, d in ours):
             continue  # a version of BridgePatcher's own (a copy of it, see typosquat_watch.py)
+        base = upstream_development_version(full, rel, claim, when)
+        if base:
+            print(f"{full}: release {rel['tag_name']} carries the version of {UPSTREAM}@{base[:12]}, not judged")
+            continue
         before = [(k, t) for k, t, d in official if d <= when]
         latest = f"; the latest official version then was {max(before)[1]}" if before else ""
         same = sorted((d, k, t) for k, t, d in official if k[:3] == claim[:3])
@@ -360,6 +416,8 @@ def scan_forks(known, found):
             # nor files that were only too big to scan (see lookalike_malware.reason_of())
             kept = {**e, **dict.fromkeys(RELEASE_FIELDS, ""),
                     "malware": lookalike_malware.reason_of({"reason": e.get("malware")})}
+            if e.get("fork") and r not in out and r not in found and kept.get("unofficial_version"):
+                kept.update(fork_release_checks(r, e))  # a warning is re-checked, so a false one goes
             if e.get("fork") and r not in out and r not in found and (is_malicious(kept) or is_warned(kept)):
                 kept["reasons"] = cell("; ".join([kept[k] for k in MALICIOUS_FIELDS + WARNING_FIELDS if kept.get(k)]
                                                  + [f"fork of {kept.get('parent') or UPSTREAM}"]), 400)
