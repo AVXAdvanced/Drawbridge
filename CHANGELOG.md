@@ -7,6 +7,7 @@ This version:
 - makes the updater check it before an update is offered and again right before it's installed. It checks that the signature is valid, that it comes from BridgePatcher's release workflow for exactly that version, and that it covers exactly the downloaded file
 - refuses an update whose attestation is missing or doesn't verify. The updater shows why, and the downloaded file is deleted. You can still download the update manually from GitHub
 - checks the attestation of every new release with the app's own code before its packages are uploaded. If the app would refuse it, nothing is uploaded and the release is taken down, so you're never offered an update you can't install
+- the Privileged Helper Tool now compares the certificate BridgePatcher is signed with by its SHA-256 instead of only by its SHA-1, so a different certificate that happens to share the SHA-1 is refused. Release builds also have the SHA-256 of BridgePatcher's certificate built in, and the helper refuses to run if it isn't signed with exactly that certificate. That built-in certificate was meant to be there before as well, but a misspelled name in the helper's build file left it out of every build
 
 What you may notice:
 - this update itself is still checked the old way, since the BridgePatcher you're updating from doesn't have the new check yet. Every update after this one is verified

@@ -350,9 +350,9 @@ def resolve_application_identity(requested: str, auto_detect: bool) -> "str | No
     Decide which identity the app and the privileged helper tool get signed with
 
     Both must end up carrying the same certificate: at runtime the helper requires its parent
-    process to satisfy 'certificate leaf = H"<SHA-1 of the helper's own leaf>"' plus the app's
-    identifier and the hardened runtime (ci_tooling/privileged_helper_tool/main.m), and refuses
-    to run anything as root otherwise. It runs no trust evaluation, so a
+    process to be signed with the helper's own leaf certificate (compared by SHA-256), plus the
+    app's identifier and the hardened runtime (ci_tooling/privileged_helper_tool/main.m), and
+    refuses to run anything as root otherwise. It runs no trust evaluation, so a
     self signed certificate satisfies it just as well as a Developer ID one - but an unsigned
     or ad-hoc signed build carries no certificates at all and can never pass.
     """

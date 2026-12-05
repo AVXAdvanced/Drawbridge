@@ -157,9 +157,30 @@ jobs:
 
           echo "Signing certificate SHA-1: $CERT_SHA1"
 
+          # The helper pins the SHA-256 of the certificate. The SHA-1 above only picks
+          # the identity's certificate out of the keychain (that's how codesign and
+          # security name identities); the pin is taken from that certificate itself.
+          CERT_DIR="$RUNNER_TEMP/keychain-certificates"
+          mkdir -p "$CERT_DIR"
+          security find-certificate -a -p "$KEYCHAIN" \
+            | awk -v dir="$CERT_DIR" '/-----BEGIN CERTIFICATE-----/ { n++ } n { print > (dir "/" n ".pem") }'
+          CERT_SHA256=""
+          for pem in "$CERT_DIR"/*.pem; do
+            fingerprint() { openssl x509 -in "$pem" -noout -fingerprint "$1" | sed 's/^.*=//; s/://g' | tr '[:lower:]' '[:upper:]'; }
+            if [ "$(fingerprint -sha1)" = "$CERT_SHA1" ]; then
+              CERT_SHA256="$(fingerprint -sha256)"
+            fi
+          done
+          rm -rf "$CERT_DIR"
+          if ! printf '%s' "$CERT_SHA256" | grep -Eqx '[0-9A-F]{64}'; then
+            echo "::error::Couldn't determine the SHA-256 of the signing certificate."
+            exit 1
+          fi
+          echo "Signing certificate SHA-256: $CERT_SHA256"
+
           # Make the identity and fingerprint available to subsequent steps.
           echo "APPLICATION_SIGNING_IDENTITY=$CERT_SHA1" >> "$GITHUB_ENV"
-          echo "BRIDGEPATCHER_CERT_SHA1=$CERT_SHA1" >> "$GITHUB_ENV"
+          echo "BRIDGEPATCHER_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
 
           # Remove the temporary PKCS#12 file.
           rm -f "$P12"
@@ -171,7 +192,7 @@ jobs:
 
           make -C ci_tooling/privileged_helper_tool \
             clean release \
-            CERT_SHA1="$BRIDGEPATCHER_CERT_SHA1"
+            CERT_SHA256="$BRIDGEPATCHER_CERT_SHA256"
 
 
       - name: Prepare Assets (--prepare-assets)
@@ -203,6 +224,25 @@ jobs:
           ${{ env.IGNORE_RELEASE_ARGS }}
           --use-python-openssl
           --application-signing-identity "$APPLICATION_SIGNING_IDENTITY" 
+
+      # The helper refuses to run at all if it isn't signed with the certificate it pins
+      # (CERT_SHA256 above), which would break every root operation of this build. So
+      # check the signed helper before it's packaged.
+      - name: Check the helper's certificate pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          HELPER=ci_tooling/privileged_helper_tool/com.bridgepatcher.privileged-helper
+          CERT_PREFIX="$RUNNER_TEMP/helper-certificate"
+          codesign --verify --strict "$HELPER"
+          codesign -d --extract-certificates="$CERT_PREFIX" "$HELPER"
+          SIGNED_SHA256="$(shasum -a 256 "${CERT_PREFIX}0" | awk '{ print toupper($1) }')"
+          rm -f "$CERT_PREFIX"*
+          echo "Helper signed with certificate SHA-256 $SIGNED_SHA256, pinned $BRIDGEPATCHER_CERT_SHA256"
+          if [ "$SIGNED_SHA256" != "$BRIDGEPATCHER_CERT_SHA256" ]; then
+            echo "::error::The helper is signed with another certificate than the one it pins - it would refuse to run."
+            exit 1
+          fi
 
       - name: Prepare Package (--prepare-package)
         run: >

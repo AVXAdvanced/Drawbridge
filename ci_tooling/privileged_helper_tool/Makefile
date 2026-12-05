@@ -2,7 +2,7 @@ CC=clang
 OUTPUT=com.bridgepatcher.privileged-helper
 
 # Optional, release builds only:
-#   make CERT_SHA1=<40 hex chars>        also hard-code the expected leaf certificate
+#   make CERT_SHA256=<64 hex chars>      also hard-code the expected leaf certificate (its SHA-256)
 #   make CLIENT_ID=<bundle identifier>   if the app's bundle identifier was changed
 #   make ARCHS="-arch x86_64 -arch arm64" force a Universal build (e.g. Catalina + Xcode 12.2+)
 #   make ARCHS="-arch x86_64"            force an Intel-only build
@@ -30,12 +30,20 @@ endif
 # Same minimum as the app (LSMinimumSystemVersion in BridgePatcher-GUI.spec).
 # The arm64 slice is raised to macOS 11.0 by clang automatically.
 MACOS_MIN ?= 10.13.6
+# The macro names must match main.m exactly (they are case-sensitive): a mismatch
+# compiles without the pin and without any warning.
 PIN_FLAGS=
 ifneq ($(CERT_SHA1),)
-PIN_FLAGS+= -DBridgePatcher_PINNED_LEAF_SHA1=\"$(CERT_SHA1)\"
+$(error CERT_SHA1 is no longer supported: the helper pins the SHA-256 of its certificate, use CERT_SHA256=<64 hex chars>)
+endif
+ifneq ($(CERT_SHA256),)
+ifeq ($(shell printf '%s' '$(CERT_SHA256)' | grep -Eqx '[0-9A-Fa-f]{64}' && echo ok),)
+$(error CERT_SHA256 must be the 64 hex characters of the certificate's SHA-256)
+endif
+PIN_FLAGS+= -DBRIDGEPATCHER_PINNED_LEAF_SHA256=\"$(CERT_SHA256)\"
 endif
 ifneq ($(CLIENT_ID),)
-PIN_FLAGS+= -DBridgePatcher_CLIENT_IDENTIFIER=\"$(CLIENT_ID)\"
+PIN_FLAGS+= -DBRIDGEPATCHER_CLIENT_IDENTIFIER=\"$(CLIENT_ID)\"
 endif
 
 all: clean release
