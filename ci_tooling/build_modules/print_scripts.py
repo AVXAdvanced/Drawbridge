@@ -2,8 +2,8 @@ from . import package_scripts
 import rich
 
 
-def main():
-    scripts = package_scripts.GenerateScripts()
+def main(nightly: bool = False):
+    scripts = package_scripts.GenerateScripts(nightly=nightly)
     functions = {
         "preinstall_pkg.txt": scripts.preinstall_pkg,
         "preinstall_autopkg.txt": scripts.preinstall_autopkg,

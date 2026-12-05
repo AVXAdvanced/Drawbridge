@@ -7,6 +7,7 @@ This version:
 - makes the updater check it before an update is offered and again right before it's installed. It checks that the signature is valid, that it comes from BridgePatcher's release workflow for exactly that version, and that it covers exactly the downloaded file
 - refuses an update whose attestation is missing or doesn't verify. The updater shows why, and the downloaded file is deleted. You can still download the update manually from GitHub
 - checks the attestation of every new release with the app's own code before its packages are uploaded. If the app would refuse it, nothing is uploaded and the release is taken down, so you're never offered an update you can't install
+- fixes a bug where installing a nightly build downloaded from GitHub Actions showed the warning meant for a tampered release build, saying its checksum didn't match or couldn't be downloaded. A nightly build is never published on a release, so it can't have a published checksum. Its installer now says that it's a nightly build: built automatically from the latest code, not tested and not verified yet, and only safe as long as nobody unauthorized has access to the repository. You can still cancel the installation or install it anyway
 
 What you may notice:
 - this update itself is still checked the old way, since the BridgePatcher you're updating from doesn't have the new check yet. Every update after this one is verified
