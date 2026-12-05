@@ -1053,21 +1053,91 @@ def false_claim(text, names=None):
     return None
 
 
+# Feed searches that returned no usable feed, as (feed, query, market, reason); article_candidates
+# reports them in one warning instead of one per query and market.
+FEED_FAILURES = []
+XML_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
+BARE_AMP = re.compile(r"&(?!(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9A-Fa-f]+);)")
+RSS_ITEM = re.compile(r"<item\b[^>]*>(.*?)</item>", re.S | re.I)
+CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.S)
+
+
+def _rss_field(block, tag):
+    """(text, attributes) of the first <tag> in an RSS item's markup, or ("", {})."""
+    m = re.search(rf"<{tag}\b([^>]*?)(?:/>|>(.*?)</{tag}\s*>)", block, re.S | re.I)
+    if not m:
+        return "", {}
+    text = CDATA.sub(lambda c: c.group(1), m.group(2) or "")
+    attrs = {k.lower(): html.unescape(v) for k, v in re.findall(r'([\w:-]+)\s*=\s*"([^"]*)"', m.group(1))}
+    return html.unescape(re.sub(r"<[^>]+>", "", text)).strip(), attrs
+
+
+def rss_items(raw):
+    """[{title, link, pubDate, source, source_url}] of an RSS feed, or None if `raw` isn't one.
+
+    Bing and Google sometimes answer a feed request with an empty body or an HTML page (a
+    consent or bot check, or a market that redirects elsewhere), and Bing's feeds can carry bare
+    `&` or control characters that make them not well-formed XML. Those used to fail the whole
+    search; a feed that only has such flaws is now repaired or read item by item instead."""
+    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+    text = text.lstrip("﻿ \t\r\n")
+    if not re.search(r"<(?:rss|channel|item)\b", text[:4096], re.I):
+        return None
+    root = None
+    for attempt in (text, BARE_AMP.sub("&amp;", XML_INVALID.sub("", text))):
+        try:
+            root = ET.fromstring(attempt.encode("utf-8"))
+            break
+        except ET.ParseError:
+            continue
+    items = []
+    if root is not None:
+        for item in root.iter("item"):
+            src = item.find("source")
+            items.append({
+                "title": (item.findtext("title") or "").strip(),
+                "link": (item.findtext("link") or "").strip(),
+                "pubDate": (item.findtext("pubDate") or "").strip(),
+                "source": (src.text or "").strip() if src is not None else "",
+                "source_url": src.get("url", "") if src is not None else "",
+            })
+        return items
+    for block in RSS_ITEM.findall(text):
+        source, attrs = _rss_field(block, "source")
+        items.append({
+            "title": _rss_field(block, "title")[0],
+            "link": _rss_field(block, "link")[0],
+            "pubDate": _rss_field(block, "pubDate")[0],
+            "source": source,
+            "source_url": attrs.get("url", ""),
+        })
+    return items
+
+
+def fetch_feed(name, url, query, market):
+    """Items of the RSS feed at `url`, or [] (recorded in FEED_FAILURES) if there is none."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.1"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+    except Exception as e:
+        FEED_FAILURES.append((name, query, market, str(e) or type(e).__name__))
+        return []
+    items = rss_items(raw)
+    if items is None:
+        FEED_FAILURES.append((name, query, market, "empty response" if not raw.strip() else "response is not an RSS feed"))
+        return []
+    return items
+
+
 def bing_news(query, market):
     """(url, title, date) from Bing News' RSS feed; links carry the article URL in `url=`."""
     q = urllib.parse.urlencode({"q": query, "format": "rss", "mkt": market, "setlang": market.split("-")[0]})
     out = []
-    try:
-        req = urllib.request.Request(f"https://www.bing.com/news/search?{q}", headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            root = ET.fromstring(r.read())
-    except Exception as e:
-        print(f"::warning::Bing News search for '{query}' ({market}) failed: {e}")
-        return out
-    for item in root.iter("item"):
-        link = (item.findtext("link") or "").strip()
+    for item in fetch_feed("Bing News", f"https://www.bing.com/news/search?{q}", query, market):
+        link = item["link"]
         real = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query).get("url", [link])[0]
-        out.append((real, (item.findtext("title") or "").strip(), (item.findtext("pubDate") or "").strip()))
+        out.append((real, item["title"], item["pubDate"]))
     return out
 
 
@@ -1077,21 +1147,26 @@ def google_news(query, market):
     lang, country = (market.split("-") + ["US"])[:2]
     q = urllib.parse.urlencode({"q": query, "hl": market, "gl": country, "ceid": f"{country}:{lang}"})
     out = []
-    try:
-        req = urllib.request.Request(f"https://news.google.com/rss/search?{q}", headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            root = ET.fromstring(r.read())
-    except Exception as e:
-        print(f"::warning::Google News search for '{query}' ({market}) failed: {e}")
-        return out
-    for item in root.iter("item"):
-        src = item.find("source")
-        host = (urllib.parse.urlsplit(src.get("url", "")).hostname or "").lower() if src is not None else ""
-        title = (item.findtext("title") or "").strip()
-        if src is not None and src.text and title.endswith(" - " + src.text.strip()):
-            title = title[: -len(src.text.strip()) - 3]  # Google appends " - <site name>"
-        out.append(((item.findtext("link") or "").strip(), title, host, (item.findtext("pubDate") or "").strip()))
+    for item in fetch_feed("Google News", f"https://news.google.com/rss/search?{q}", query, market):
+        host = (urllib.parse.urlsplit(item["source_url"]).hostname or "").lower()
+        title = item["title"]
+        if item["source"] and title.endswith(" - " + item["source"]):
+            title = title[: -len(item["source"]) - 3]  # Google appends " - <site name>"
+        out.append((item["link"], title, host, item["pubDate"]))
     return out
+
+
+def report_feed_failures():
+    """One warning for all feed searches that returned nothing usable, grouped by feed and reason."""
+    if not FEED_FAILURES:
+        return
+    groups = {}
+    for name, query, market, reason in FEED_FAILURES:
+        groups.setdefault((name, reason), []).append(f"'{query}' ({market})")
+    lines = [f"{name}: {reason} for {len(searches)} search(es): {', '.join(searches)}"
+             for (name, reason), searches in sorted(groups.items())]
+    print(f"::warning::{len(FEED_FAILURES)} news feed searches returned no feed%0A" + "%0A".join(lines))
+    FEED_FAILURES.clear()
 
 
 def article_candidates(site_host):
@@ -1120,6 +1195,7 @@ def article_candidates(site_host):
         for query in SITE_SEARCHES:
             for url, title in wp_search(host, query):
                 add(url, title)
+    report_feed_failures()
     print(f"{len(found)} sites with news or search hits to check for misattribution")
     return found
 
