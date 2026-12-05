@@ -1,8 +1,6 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
 ## 4.0.0.2000005.5 - 4.0.0 alpha 20.5.5
-This release makes the in-app updater check that an update was really built by BridgePatcher before it offers or installs it.
-
-Until now, the updater only compared the downloaded package with the SHA256 checksum published on the same GitHub release. That catches a broken download, but not a fake one: anyone who manages to upload files to a release, for example with a stolen token, could replace the installer and its checksum together, and the updater would have installed it.
+This release makes the in-app updater check that an update was really built by BridgePatcher before it offers or installs it. Why this was needed is explained at the end of this entry.
 
 This version:
 - creates a signed build attestation for every release. GitHub's release build signs it through Sigstore, and it's attached to the release as BridgePatcher.pkg.sigstore.json. It can only be made by BridgePatcher's own release workflow, for that release's version, so a package uploaded any other way doesn't have one
@@ -15,6 +13,17 @@ What you may notice:
 - to check an update, BridgePatcher now also connects to Sigstore (tuf-repo-cdn.sigstore.dev). If it can't be reached, the copy of Sigstore's keys built into the app is used. No information about your Mac is sent
 - if your network blocks downloads from GitHub, updates can't be verified and aren't installed until you're on another network
 - the download is about 19 MB larger, because the app now includes sigstore and the libraries it needs
+
+This release fixes the following vulnerability:
+- fixes a vulnerability where the in-app updater installed a replaced installer package as a genuine update. The updater only compared the download with a checksum taken from the same GitHub release: the one in SHA256SUMS, or, if SHA256SUMS couldn't be downloaded, the one GitHub shows for the file. Neither proves who built the package. GitHub computes its checksum from whatever file was uploaded, and the SHA256SUMS workflow rewrites SHA256SUMS on its own from the files it finds on a release, whenever the release changes and on its regular run every 30 minutes. So anyone who could upload files to a release, for example with a stolen maintainer token or login, a leaked token with write access to the repository, or as a malicious collaborator, only had to replace BridgePatcher.pkg, and a matching checksum was published for them. The package's own check when it's installed compares it with the same SHA256SUMS, so it didn't warn either. A replaced file is recorded in CHECKSUMS.md and the maintainer is notified, but only afterwards, and the updater never looked at that record.
+
+Impact: an attacker who could upload files to a BridgePatcher release could get their own package installed on every Mac that updated in-app, without any warning. The updater installs packages with administrator rights, so the package's install scripts run as root: the attacker could run any code as root, install persistent malware, or change the system. Once the update snooze has run out, the update is mandatory and can't be postponed, so a fake release would have reached users who never chose to install it. Downloading the update manually from the release didn't protect you either, since the installer's own check relies on the same SHA256SUMS.
+
+This is fixed by requiring a valid build attestation for every update, as described above. The updater only accepts an attestation signed through Sigstore for BridgePatcher's own release workflow (.github/workflows/build-release.yml), run on a GitHub-hosted runner by publishing the release with exactly that version's tag, and only if it names BridgePatcher.pkg with exactly the checksum of the downloaded file. Uploading or replacing files on a release, or rewriting SHA256SUMS, can't produce such an attestation. If it's missing or doesn't verify, the update is refused. There's no setting to turn this check off.
+
+What this doesn't cover: someone who can change and run BridgePatcher's release workflow itself (for example by pushing to main and publishing a release) still gets a valid attestation, so this relies on main being protected and every change being reviewed. Updates to this version are still checked the old way, so the protection starts with updates made from this version. A package you download and install by hand is still only checked against SHA256SUMS by the installer; to check one yourself, run `gh attestation verify BridgePatcher.pkg --repo bridgepatcher/BridgePatcher --signer-workflow bridgepatcher/BridgePatcher/.github/workflows/build-release.yml`.
+
+Severity: high
 
 ## 4.0.0.2000005.4 - 4.0.0 alpha 20.5.4
 This release fixes an issue where when adding the disk label for OpenCore, it was adding BridgePatcher alongside its used version number, whose version number is very long and makes it overall hard to navigate inside the boot picker from where to boot. Now, the disk label says BridgePatcher (SSD), BridgePatcher (HDD) or BridgePatcher (SD card) only to avoid having extreme long labels that are endlessly long
