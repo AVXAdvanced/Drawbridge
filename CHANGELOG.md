@@ -1,4 +1,21 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000005.5 - 4.0.0 alpha 20.5.5
+This release makes the in-app updater check that an update was really built by BridgePatcher before it offers or installs it.
+
+Until now, the updater only compared the downloaded package with the SHA256 checksum published on the same GitHub release. That catches a broken download, but not a fake one: anyone who manages to upload files to a release, for example with a stolen token, could replace the installer and its checksum together, and the updater would have installed it.
+
+This version:
+- creates a signed build attestation for every release. GitHub's release build signs it through Sigstore, and it's attached to the release as BridgePatcher.pkg.sigstore.json. It can only be made by BridgePatcher's own release workflow, for that release's version, so a package uploaded any other way doesn't have one
+- makes the updater check it before an update is offered and again right before it's installed. It checks that the signature is valid, that it comes from BridgePatcher's release workflow for exactly that version, and that it covers exactly the downloaded file
+- refuses an update whose attestation is missing or doesn't verify. The updater shows why, and the downloaded file is deleted. You can still download the update manually from GitHub
+- checks the attestation of every new release with the app's own code before its packages are uploaded. If the app would refuse it, nothing is uploaded and the release is taken down, so you're never offered an update you can't install
+
+What you may notice:
+- this update itself is still checked the old way, since the BridgePatcher you're updating from doesn't have the new check yet. Every update after this one is verified
+- to check an update, BridgePatcher now also connects to Sigstore (tuf-repo-cdn.sigstore.dev). If it can't be reached, the copy of Sigstore's keys built into the app is used. No information about your Mac is sent
+- if your network blocks downloads from GitHub, updates can't be verified and aren't installed until you're on another network
+- the download is about 19 MB larger, because the app now includes sigstore and the libraries it needs
+
 ## 4.0.0.2000005.4 - 4.0.0 alpha 20.5.4
 This release fixes an issue where when adding the disk label for OpenCore, it was adding BridgePatcher alongside its used version number, whose version number is very long and makes it overall hard to navigate inside the boot picker from where to boot. Now, the disk label says BridgePatcher (SSD), BridgePatcher (HDD) or BridgePatcher (SD card) only to avoid having extreme long labels that are endlessly long
 
