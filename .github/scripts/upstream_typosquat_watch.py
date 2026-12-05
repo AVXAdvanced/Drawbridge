@@ -8,7 +8,9 @@ maintainers nor the owners of the listed sites or repositories are contacted.
 Closing the warning issue pauses the workflow; reopening it resumes it.
 Forks are listed for their name only when they use BridgePatcher's former name; otherwise only when
 they're malicious or deceptive: malware, a misleading README (malicious_forks.py) or a fake 404
-(scan_fork_sites()). Their own release numbering doesn't count (see scan_forks()).
+(scan_fork_sites()), or with a warning when a release calls itself an official version that wasn't
+out yet. Their own release numbering doesn't count otherwise (see scan_forks()). Those forks and
+their websites are listed in a second issue (FORK_LABEL), since they aren't typosquats.
 """
 
 import base64
@@ -34,8 +36,8 @@ import malicious_forks  # noqa: E402
 import typosquat_sites as ts  # noqa: E402
 from bridgepatcher_tracker import status_of  # noqa: E402
 from typosquat_watch import (assess, cell_text, contains_name, fake_release, fake_version, get, looks_like,  # noqa: E402
-                             paginate, post, release_version, releases, request, summary, variants, version_jump,
-                             version_key)
+                             paginate, post, release_version, releases, request, says_unofficial, summary, variants,
+                             version_jump, version_key)
 
 DRY_RUN = os.environ.get("DRY_RUN", "true").lower() == "true"
 REPO_NAMES = os.environ.get("REPO_NAMES", UPSTREAM.split("/")[1]).split()
@@ -80,7 +82,13 @@ OTHER_SITES = [[c.strip() for c in line.split("|")] for line in os.environ.get("
 LABEL = "upstream-typosquat"
 MARKER = "<!-- upstream-typosquat-tracker -->"
 STATE_RE = re.compile(r"<!-- state:([A-Za-z0-9+/=]*) -->")
-TITLE = f"⚠️ Fake and lookalike {PROJECT} websites and repositories"
+TITLE = f"⚠️ Typosquatting: fake {PROJECT} websites and repositories"
+# Forks (found in upstream's fork network, not by their name) get an issue of their own: a fork isn't
+# a typosquat, it just has the name every fork gets, and only the malicious or misleading ones are listed.
+# Both issues are rendered from the one state kept in the typosquatting issue.
+FORK_LABEL = "upstream-lookalike-forks"
+FORK_MARKER = "<!-- upstream-lookalike-tracker -->"
+FORK_TITLE = f"⚠️ Lookalike forks of {PROJECT}: malicious or misleading copies"
 TODAY = datetime.date.today()
 # Download links in a README that lead here are fine (Apple and the official project)
 README_OK_HOSTS = ("apple.com", "dortania.github.io")
@@ -139,16 +147,19 @@ def official_versions(repo):
     return tuple(out)
 
 
-def unreleased_version(full, limit=5):
+def unreleased_version(full, limit=5, honest_ok=False):
     """Does one of a lookalike's latest releases claim a version that wasn't officially out on the day
     it was published, e.g. "3.0.0" from a development snapshot months before upstream's first 3.0.0
     release candidate? That passes an unfinished build off as an official release. Versions are
     compared with upstream's and this project's releases and tags (copies of BridgePatcher's own
-    versions are the BridgePatcher watch's business). Returns the reason or ""."""
+    versions are the BridgePatcher watch's business). honest_ok: releases that say themselves they
+    aren't official (says_unofficial()) don't count. Returns the reason or ""."""
     official, ours = official_versions(UPSTREAM), official_versions(ISSUE_REPO)
     if not official:
         return ""  # couldn't read the official versions: don't judge
     for rel in releases(full, limit):
+        if honest_ok and says_unofficial(rel):
+            continue  # e.g. "Release 3.0.0 - Experimental Fork": a fork's early build, labelled as one
         claim, text = release_version(rel)
         when = (rel.get("published_at") or rel.get("created_at") or "")[:10]
         if not claim or not when or any(k >= claim and d <= when for k, _, d in official):
@@ -175,10 +186,28 @@ def unreleased_version(full, limit=5):
 # for forks: see scan_forks() and scan_fork_sites())
 RELEASE_FIELDS = ("unreleased_version", "fake_version", "version_jump", "fake_release")
 MALICIOUS_FIELDS = ("malware",) + RELEASE_FIELDS + ("misleading_readme", "fake_404")
+# Fields of a fork's entry that list it with a warning (⚠️), not as malicious: what each is called
+WARNINGS = {"unofficial_version": "calls a release an official version that wasn't out yet"}
+WARNING_FIELDS = tuple(WARNINGS)
 
 
 def is_malicious(entry):
     return any(entry.get(k) for k in MALICIOUS_FIELDS)
+
+
+def is_warned(entry):
+    return any(entry.get(k) for k in WARNING_FIELDS)
+
+
+def entry_status(entry):
+    """A repository's Status column: 🐛 malicious (status_of()), else ⚠️ for a fork's warning, else
+    what the watch reports."""
+    status = status_of(entry) or ""
+    why = [label for field, label in WARNINGS.items() if entry.get(field)]
+    if not why or is_malicious(entry) or status.startswith(("🔴", "✅")):
+        return status
+    rest = "" if status.startswith("🟢") or not status else f" · {status}"
+    return f"⚠️ {'; '.join(why)}{rest}"
 
 
 def malicious_releases(full, prior):
@@ -258,31 +287,40 @@ def fork_entry(full, why):
     repo = get(f"/repos/{full}")
     if not repo or public_offline(full):
         return None
-    reasons = [why[k] for k in MALICIOUS_FIELDS if why.get(k)]
+    reasons = [why[k] for k in MALICIOUS_FIELDS + WARNING_FIELDS if why.get(k)]
     parent = why.get("parent") or (repo.get("parent") or {}).get("full_name") or UPSTREAM
-    return {**why, "fork": True, "parent": parent,
+    # Every field is set, so a reason from an earlier run (e.g. a release check forks no longer get)
+    # doesn't stay in the issue's state when merge() updates the entry
+    return {**dict.fromkeys(MALICIOUS_FIELDS + WARNING_FIELDS, ""), **why, "fork": True, "parent": parent,
             "reasons": cell("; ".join(reasons + [f"fork of {parent}"]), 400),
             "owner": gh_account(repo["owner"]["login"]),
             "login": repo["owner"]["login"] if repo["owner"].get("type") == "User" else "",
             "status": repo_status(repo)}
 
 
-def no_release_checks(_full, _prior):
-    """Forks of upstream don't get the release checks (see scan_forks())."""
-    return {}
+def fork_release_checks(full, _prior):
+    """The one release check forks of upstream get (see scan_forks()): a release that calls itself an
+    official version that wasn't out yet, without saying it's an experimental or unofficial build
+    (a fork's labelled early build of the next version is fine). It lists the fork with a warning,
+    not as malicious."""
+    return {"unofficial_version": unreleased_version(full, honest_ok=True)}
 
 
 def scan_forks(known, found):
     """Malicious forks inside upstream's fork network (forks of forks too, see malicious_forks.py):
-    malware, or a README that misleads. known: the repository entries from earlier runs; found: what
+    malware, or a README that misleads; with a warning (WARNINGS) when a release calls itself an
+    official version that wasn't out yet. known: the repository entries from earlier runs; found: what
     scan_repos() found (those aren't checked again). BridgePatcher's own forks are left to its watch
     (typosquat_watch.py).
-    The release checks (malicious_releases()) aren't used here: a fork publishing builds under its own
-    version numbers (an unofficial "3.0.0", "3.0.0-rc.3+m.3", a tag for a side tool) is what forks of
-    upstream normally do, and GitHub shows every fork as "forked from" upstream, so it doesn't pass
-    itself off as the official release. Those checks are for lookalikes found by name (evaluate_repo())."""
+    The other release checks (malicious_releases()) aren't used here: a fork publishing builds under its
+    own version numbers ("3.0.0-rc.3+m.3", a tag for a side tool, an app version that differs from the
+    tag) is what forks of upstream normally do, and GitHub shows every fork as "forked from" upstream.
+    Those checks are for lookalikes found by name (evaluate_repo()). Calling a build an official version
+    that doesn't exist yet (a plain "3.0.0" before upstream's first 3.0.0 release candidate) does
+    mislead people, so that one is kept, as a warning, unless the release itself says it's an
+    experimental, unofficial or pre-release build (says_unofficial())."""
     forks, complete = malicious_forks.scan(
-        UPSTREAM, no_release_checks, (), official=(ISSUE_REPO,), ok_hosts=README_OK_HOSTS,
+        UPSTREAM, fork_release_checks, WARNING_FIELDS, official=(ISSUE_REPO,), ok_hosts=README_OK_HOSTS,
         skip={ISSUE_REPO.lower()}, prior=known.get, dry_run=DRY_RUN)
     out = {}
     for full, why in sorted(forks.items()):
@@ -294,8 +332,8 @@ def scan_forks(known, found):
     if not complete:  # forks the walk didn't reach stay listed as they were, without release reasons
         for r, e in known.items():
             kept = {**e, **dict.fromkeys(RELEASE_FIELDS, "")}
-            if e.get("fork") and r not in out and r not in found and is_malicious(kept):
-                kept["reasons"] = cell("; ".join([kept[k] for k in MALICIOUS_FIELDS if kept.get(k)]
+            if e.get("fork") and r not in out and r not in found and (is_malicious(kept) or is_warned(kept)):
+                kept["reasons"] = cell("; ".join([kept[k] for k in MALICIOUS_FIELDS + WARNING_FIELDS if kept.get(k)]
                                                  + [f"fork of {kept.get('parent') or UPSTREAM}"]), 400)
                 out[r] = kept
     return out
@@ -841,6 +879,7 @@ def scan_fork_sites(found_repos, skip):
             "title": cell(f"{title} · site of `{repo}`, a fork of `{root}`"
                           + (f"; downloads point to {', '.join(others)}" if others else ""), 160),
             "status": FAKE_404 if r.get("fake404") else "🟢 online",
+            "fork": True,  # listed in the lookalike forks issue
         }
     return sites, harmless, fake
 
@@ -985,21 +1024,48 @@ def mentioned(state, e):
     return f" (by @{login})" if LOGIN_RE.fullmatch(login) and login.lower() in state.get("mentioned", {}) else ""
 
 
-def render(state, seen):
-    # Taken down (🔴) less than TAKEDOWN_DAYS ago: still listed, with its status
+def listings(state, seen, forks):
+    """(sites, repos, gone sites, gone repos) of one issue: forks and their websites (forks=True), or
+    everything else. Taken down (🔴) less than TAKEDOWN_DAYS ago: still listed, with its status."""
+    mine = lambda e: bool(e.get("fork")) == forks
     listed = lambda kind, k, e: k in seen[kind] or taken_down(e)
-    sites = {h: e for h, e in state["sites"].items() if listed("sites", h, e)}
-    repos = {r: e for r, e in state["repos"].items() if listed("repos", r, e)}
-    gone_sites = {h: e for h, e in state["sites"].items() if h not in sites}
-    gone_repos = {r: e for r, e in state["repos"].items() if r not in repos}
+    sites = {h: e for h, e in state["sites"].items() if mine(e) and listed("sites", h, e)}
+    repos = {r: e for r, e in state["repos"].items() if mine(e) and listed("repos", r, e)}
+    gone_sites = {h: e for h, e in state["sites"].items() if mine(e) and h not in sites}
+    gone_repos = {r: e for r, e in state["repos"].items() if mine(e) and r not in repos}
+    gone_repos.update({k: e for k, e in (state.get("handled") or {}).items() if mine(e)})
+    return sites, repos, gone_sites, gone_repos
+
+
+def issue_link(number, label):
+    return f"#{number}" if number else f"the issue labelled `{label}`"
+
+
+def gone_section(gone_sites, gone_repos):
+    if not (gone_sites or gone_repos):
+        return []
+    out = ["", f"<details><summary>No longer imitating or reachable ({len(gone_sites) + len(gone_repos)})"
+           "</summary>", "", "| Name | Status now | Belonged to | Last seen |", "|---|---|---|---|"]
+    out += [f"| `{k}` | {e.get('status', '—')} | {e.get('owner', '—')} | {e['last_seen']} |"
+            for k, e in sorted({**gone_sites, **gone_repos}.items())]
+    return out + ["", "</details>"]
+
+
+def render(state, seen, forks_issue=None):
+    """The typosquatting issue: everything found by its name (forks are in render_forks()). It also
+    keeps the state of both issues."""
+    listed = lambda kind, k, e: k in seen[kind] or taken_down(e)
+    sites, repos, gone_sites, gone_repos = listings(state, seen, forks=False)
     spam = {r: e for r, e in state["spam"].items() if listed("spam", r, e)}
     gone_repos.update({r: e for r, e in state["spam"].items() if r not in spam})
-    gone_repos.update(state.get("handled") or {})
     other = state.get("other") or {}
     out = [
-        f"The websites and GitHub repositories below use names that imitate **{PROJECT}**. "
+        f"The websites and GitHub repositories below use names that imitate **{PROJECT}** (typosquatting). "
         "They are **not** run by its developers or by this project. Please don't download anything "
         "from them: lookalike download pages are a common way to spread malware.",
+        "",
+        (f"Forks of {PROJECT} aren't typosquats: they have the name every fork gets. The few that are malicious "
+         f"or misleading are listed in {issue_link(forks_issue, FORK_LABEL)}."),
         "",
         "**Official sources**",
         OFFICIAL_SOURCES or f"- https://github.com/{UPSTREAM}",
@@ -1051,17 +1117,13 @@ def render(state, seen):
     if repos:
         out += ["| Repository | Status | Belongs to | Why it's listed | First seen | Last seen |",
                 "|---|---|---|---|---|---|"]
-        out += [f"| `{r}`{mentioned(state, e)} | {status_of(e) or '—'} | {e.get('owner', '—')} | {e['reasons']} "
+        out += [f"| `{r}`{mentioned(state, e)} | {entry_status(e) or '—'} | {e.get('owner', '—')} | {e['reasons']} "
                 f"| {e['first_seen']} | {e['last_seen']} |" for r, e in sorted(repos.items())]
         if any(is_malicious(e) for e in repos.values()):
             out += ["", ("🐛 *Malicious*: malware was found in its code or latest release, or its releases hide "
                          f"what they really are: they pass off an unreleased development snapshot as an official {PROJECT} "
                          "version, claim another version than their code, change version suddenly, or ship another app "
-                         "than the release shows (these release checks apply to lookalikes found by name, not to forks, "
-                         "which may number their own builds). A fork is malicious when malware was found in it, when its "
-                         "README sends people to downloads or makes false claims that the original's doesn't, or when its "
-                         "website serves a fake 404. "
-                         "Don't install them.")]
+                         "than the release shows. Don't install them.")]
         if any(mentioned(state, e) for e in repos.values()):
             out += ["", f"If you were mentioned: your repository's name imitates {PROJECT}, so it's listed here "
                     "to keep visitors from mistaking it for the official one. A listing isn't an accusation. "
@@ -1081,12 +1143,7 @@ def render(state, seen):
                 "|---|---|---|---|---|---|"]
         out += [f"| `{r}` | {e.get('status', '—')} | {e.get('owner', '—')} | {e['reasons']} | {e['first_seen']} "
                 f"| {e['last_seen']} |" for r, e in sorted(spam.items())]
-    if gone_sites or gone_repos:
-        out += ["", f"<details><summary>No longer imitating or reachable ({len(gone_sites) + len(gone_repos)})"
-                "</summary>", "", "| Name | Status now | Belonged to | Last seen |", "|---|---|---|---|"]
-        out += [f"| `{k}` | {e.get('status', '—')} | {e.get('owner', '—')} | {e['last_seen']} |"
-                for k, e in sorted({**gone_sites, **gone_repos}.items())]
-        out += ["", "</details>"]
+    out += gone_section(gone_sites, gone_repos)
     out += [
         "",
         "<sub>Found with automated checks: lookalike domain names (typos, reordered words, added words "
@@ -1098,19 +1155,82 @@ def render(state, seen):
         "reachable* automatically, and are listed again if they come back. "
         "Repositories still using BridgePatcher's former name are always listed, forks included (BridgePatcher's "
         "own forks are listed in its tracker issue when malicious). Other repositories are only listed if they "
-        "aren't forks and offer their own downloads or show other impersonation signals; forks (of forks too) "
-        "only when they're malicious. The releases of repositories listed by name (not of forks, which "
-        "may number their own builds) are compared "
+        "aren't forks and offer their own downloads or show other impersonation signals; forks of "
+        f"{PROJECT} are in {issue_link(forks_issue, FORK_LABEL)}. Releases are compared "
         "with the official releases and tags and with their own code: one that claims a version that wasn't "
         "officially out when it was published, another version than its code, a sudden version change or "
         "another app than it shows is marked 🐛 malicious, and so is one whose code or latest release contains "
-        "malware (ClamAV and this project's own malware checks), and a fork whose README misleads people or "
-        "whose website serves a fake 404. Otherwise a listing means the name "
+        "malware (ClamAV and this project's own malware checks). Otherwise a listing means the name "
         "imitates the project; it isn't proof that the content is malicious. Names are shown as code on "
         "purpose, so they aren't clickable.</sub>",
         "",
         MARKER,
         f"<!-- state:{base64.b64encode(json.dumps(state, separators=(',', ':')).encode()).decode()} -->",
+    ]
+    return "\n".join(out)
+
+
+def render_forks(state, seen, typosquat_issue=None):
+    """The lookalike forks issue: forks of upstream (forks of forks too) that are malicious or carry a
+    warning, and the deceptive websites published from forks. Its state is kept in the typosquatting issue."""
+    sites, repos, gone_sites, gone_repos = listings(state, seen, forks=True)
+    out = [
+        (f"The forks of **{PROJECT}** below (forks of forks too) and the websites published from forks are **not** "
+         "run by its developers or by this project. Forking is how open source is meant to work and most forks are "
+         "fine, so a fork is only listed here when something about it is malicious or misleading. These aren't "
+         "typosquats: a fork has the name every fork gets, and publishing its own builds is normal. Sites and "
+         f"repositories that imitate the name are listed in {issue_link(typosquat_issue, LABEL)}."),
+        "",
+        "**Official sources**",
+        OFFICIAL_SOURCES or f"- https://github.com/{UPSTREAM}",
+        "",
+        ("This list is updated automatically twice a day. **Subscribe** to this issue to be notified when "
+         "new entries are found. If an entry is wrong, leave a comment."),
+        "",
+        f"### Forks ({len(repos)})",
+    ]
+    if repos:
+        out += ["| Repository | Status | Belongs to | Why it's listed | First seen | Last seen |",
+                "|---|---|---|---|---|---|"]
+        out += [f"| `{r}`{mentioned(state, e)} | {entry_status(e) or '—'} | {e.get('owner', '—')} | {e['reasons']} "
+                f"| {e['first_seen']} | {e['last_seen']} |" for r, e in sorted(repos.items())]
+        if any(is_malicious(e) for e in repos.values()):
+            out += ["", ("🐛 *Malicious*: malware was found in its code or latest release, its README sends people "
+                         "to downloads or makes false claims that the original's doesn't, or its website serves a "
+                         "fake 404. Don't install them.")]
+        if any(is_warned(e) and not is_malicious(e) for e in repos.values()):
+            out += ["", (f"⚠️ *Unofficial version*: one of its releases presents itself as an official {PROJECT} "
+                         "version that wasn't released yet when it was published, without saying it's an "
+                         f"experimental or unofficial build. That build doesn't come from {PROJECT}'s developers. "
+                         "This isn't marked malicious: forks may build and number their own versions, and a release "
+                         "that says it's an experimental, unofficial or pre-release build isn't listed at all.")]
+        if any(mentioned(state, e) for e in repos.values()):
+            out += ["", ("If you were mentioned: your fork is listed for the reason in its row, not for its name or "
+                         "for publishing your own builds. Once that's fixed (for example marking the release as a "
+                         "pre-release or saying in it that it's an experimental build), it leaves the list on a "
+                         "later run. If the entry is wrong, leave a comment.")]
+    else:
+        out.append("None found right now.")
+    if sites:
+        out += ["", f"### Websites published from forks ({len(sites)})",
+                "| Site | Status | Belongs to | Page title | Download links point to | First seen | Last seen |",
+                "|---|---|---|---|---|---|---|"]
+        out += [f"| `{h}` | {e.get('status', '—')} | {e.get('owner', '—')} | {e['title']} | {e['downloads']} "
+                f"| {e['first_seen']} | {e['last_seen']} |" for h, e in sorted(sites.items())]
+        if any(e.get("status") == FAKE_404 for e in sites.values()):
+            out += ["", ("🟠 *Fake 404*: the address shows the owner's own \"not found\" page instead of the "
+                         "host's standard one. A site is deployed there, passes for offline, and can switch to real "
+                         "content at any moment.")]
+    out += gone_section(gone_sites, gone_repos)
+    out += [
+        "",
+        (f"<sub>Found by walking the fork network of {UPSTREAM} (forks of forks too; BridgePatcher's own forks are "
+         "left to its tracker issue). Forks with code or releases of their own are scanned for malware (ClamAV and "
+         "this project's own malware checks), their README is compared with the original's, their latest releases "
+         "with the official releases and tags, and websites published from forks are checked for download links to "
+         "someone else and fake 404 pages. Names are shown as code on purpose, so they aren't clickable.</sub>"),
+        "",
+        FORK_MARKER,
     ]
     return "\n".join(out)
 
@@ -1182,14 +1302,14 @@ def to_mention(state, new_repos, listed=()):
     return out
 
 
-def find_tracker():
-    path = f"/repos/{ISSUE_REPO}/issues?labels={LABEL}&state=all&per_page=100"
+def find_tracker(label=LABEL, marker=MARKER):
+    path = f"/repos/{ISSUE_REPO}/issues?labels={label}&state=all&per_page=100"
     status, _, _ = request("GET", path)
     if status >= 300:
         # Don't mistake an API hiccup for "no warning issue yet" and open a duplicate
         raise SystemExit(f"Could not look up the warning issue (HTTP {status}); try again later.")
     for issue in paginate(path):
-        if MARKER in (issue.get("body") or "") and "pull_request" not in issue:
+        if marker in (issue.get("body") or "") and "pull_request" not in issue:
             return issue
     return None
 
@@ -1235,15 +1355,20 @@ def main():
     new_sites = merge(state["sites"], found_sites)
     now_malicious = sorted(r for r, e in found_repos.items()
                            if is_malicious(e) and not is_malicious(state["repos"].get(r) or {}))
+    now_warned = sorted(r for r, e in found_repos.items() if is_warned(e) and not is_malicious(e)
+                        and r in state["repos"] and not is_warned(state["repos"][r]))
     new_repos = merge(state["repos"], found_repos)
     state["parked"] = describe_parked(state["watch"])
     refresh_gone(state, seen)
     removed = prune_taken_down(state, seen)
     if tracker and not DRY_RUN:
-        to_mention(state, new_repos, sorted(seen["repos"]))  # before render(): mentions go in the table
-    body = render(state, seen)
-    if len(body) > 65000:
-        print("::warning::Warning issue is close to GitHub's size limit; consider lowering FORGET_DAYS.")
+        to_mention(state, new_repos, sorted(seen["repos"]))  # before render(): mentions go in the tables
+    forks_issue = find_tracker(FORK_LABEL, FORK_MARKER)
+    body = render(state, seen, (forks_issue or {}).get("number"))
+    forks_body = render_forks(state, seen, (tracker or {}).get("number"))
+    for text in (body, forks_body):
+        if len(text) > 65000:
+            print("::warning::A warning issue is close to GitHub's size limit; consider lowering FORGET_DAYS.")
 
     for h in new_sites:
         summary(f"- new site: `{h}` — {state['sites'][h]['title']}")
@@ -1251,6 +1376,8 @@ def main():
         summary(f"- new repository: `{r}` — {state['repos'][r]['reasons']}")
     for r in now_malicious:
         summary(f"- **now malicious**: `{r}` — {status_of(state['repos'][r])}; open an issue and report it to GitHub")
+    for r in now_warned:
+        summary(f"- now listed with a warning: `{r}` — {entry_status(state['repos'][r])}")
     for r in new_spam:
         summary(f"- new spam repository: `{r}` — {state['spam'][r]['reasons']}")
     for h in new_other:
@@ -1265,34 +1392,63 @@ def main():
         return
 
     if not tracker:
-        post(f"/repos/{ISSUE_REPO}/labels",
-             {"name": LABEL, "color": "b60205", "description": f"Lookalike sites and repos imitating {PROJECT}"})
-        status, data = post(f"/repos/{ISSUE_REPO}/issues", {"title": TITLE, "body": body, "labels": [LABEL]})
-        if status >= 300:
-            raise SystemExit(f"Could not open the warning issue (HTTP {status})")
-        pin(data)
-        if MENTIONS:
-            post(f"/repos/{ISSUE_REPO}/issues/{data['number']}/comments",
-                 {"body": "cc " + " ".join(MENTIONS) + 
-                  " for awareness: this issue lists lookalike sites and repositories imitating "
-                  f"{PROJECT}. It's updated automatically; no action needed."})
+        # The forks issue is opened (or updated) on the next run, when it can link to this one
+        open_issue(LABEL, f"Typosquatting sites and repos imitating {PROJECT}", TITLE, body,
+                   f"typosquatting sites and repositories imitating {PROJECT}")
         return
-
-    if body != tracker["body"]:
-        status, _, _ = request("PATCH", f"/repos/{ISSUE_REPO}/issues/{tracker['number']}", {"body": body})
+    if body != tracker["body"] or tracker.get("title") != TITLE:
+        status, _, _ = request("PATCH", f"/repos/{ISSUE_REPO}/issues/{tracker['number']}", {"body": body, "title": TITLE})
         if status >= 300:
             raise SystemExit(f"Could not update the warning issue (HTTP {status})")
-    # Owners are mentioned in the repository table (see mentioned()), not in this comment
-    if new_sites or new_repos or new_other or back or now_malicious:
-        lines = ["**New entries found today:**", ""]
-        lines += [f"- repository `{r}` is now listed as 🐛 malicious" for r in now_malicious]
-        lines += [f"- website `{h}`" for h in new_sites]
-        lines += [f"- `{k}` is back online after being taken down" for k in back]
-        lines += [f"- misleading article on `{h}`" for h in new_other]
-        lines += [f"- repository `{r}`" for r in new_repos]
-        lines += ["", "The list above has been updated."]
-        post(f"/repos/{ISSUE_REPO}/issues/{tracker['number']}/comments", {"body": "\n".join(lines)})
+    if forks_issue is None:
+        forks_issue = open_issue(FORK_LABEL, f"Malicious or misleading forks of {PROJECT}", FORK_TITLE, forks_body,
+                                 f"malicious or misleading forks of {PROJECT}")
+        # Linking back needs the new issue's number
+        body = render(state, seen, forks_issue["number"])
+        request("PATCH", f"/repos/{ISSUE_REPO}/issues/{tracker['number']}", {"body": body})
+        forks_issue = None  # a new issue already shows everything: no new-entries comment
+    elif forks_issue["state"] == "closed":
+        print(f"::notice::The lookalike forks issue #{forks_issue['number']} is closed, so it isn't updated.")
+        forks_issue = None
+    elif forks_body != forks_issue["body"] or forks_issue.get("title") != FORK_TITLE:
+        status, _, _ = request("PATCH", f"/repos/{ISSUE_REPO}/issues/{forks_issue['number']}",
+                               {"body": forks_body, "title": FORK_TITLE})
+        if status >= 300:
+            raise SystemExit(f"Could not update the lookalike forks issue (HTTP {status})")
 
+    # Each issue gets a comment about its own new entries; owners are mentioned in the tables
+    # (see mentioned()), not in these comments
+    def is_fork(key):
+        return bool((state["repos"].get(key) or state["sites"].get(key) or state["handled"].get(key) or {}).get("fork"))
+
+    for issue, forks in ((tracker, False), (forks_issue, True)):
+        if not issue:
+            continue
+        mine = lambda keys, f=forks: [k for k in keys if is_fork(k) == f]
+        lines = [f"- repository `{r}` is now listed as 🐛 malicious" for r in mine(now_malicious)]
+        lines += [f"- repository `{r}` is now listed with ⚠️ a warning" for r in mine(now_warned)]
+        lines += [f"- website `{h}`" for h in mine(new_sites)]
+        lines += [f"- `{k}` is back online after being taken down" for k in mine(back)]
+        if not forks:
+            lines += [f"- misleading article on `{h}`" for h in new_other]
+        lines += [f"- repository `{r}`" for r in mine(new_repos)]
+        if lines:
+            post(f"/repos/{ISSUE_REPO}/issues/{issue['number']}/comments",
+                 {"body": "\n".join(["**New entries found today:**", "", *lines, "", "The list above has been updated."])})
+
+
+def open_issue(label, description, title, body, what):
+    """Open and pin one of the warning issues; returns it."""
+    post(f"/repos/{ISSUE_REPO}/labels", {"name": label, "color": "b60205", "description": description})
+    status, data = post(f"/repos/{ISSUE_REPO}/issues", {"title": title, "body": body, "labels": [label]})
+    if status >= 300:
+        raise SystemExit(f"Could not open the warning issue for {what} (HTTP {status})")
+    pin(data)
+    if MENTIONS:
+        post(f"/repos/{ISSUE_REPO}/issues/{data['number']}/comments",
+             {"body": "cc " + " ".join(MENTIONS) + f" for awareness: this issue lists {what}. "
+              "It's updated automatically; no action needed."})
+    return data
 
 if __name__ == "__main__":
     try:

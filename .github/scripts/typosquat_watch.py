@@ -1210,6 +1210,26 @@ def other_version(said, real):
     return bool(said and real) and (said > real or said[:3] != real[:3])
 
 
+# A release that says itself it isn't an official one: experimental or test builds, a fork's own build
+SELF_LABELLED = re.compile(r"\b(experimental|unofficial|not\s+(an?\s+)?official|fork(ed)?(?![-/.\w])"
+                           r"|nightly|snapshot|preview|test(ing)?\s+build|early\s+(build|patches|preview))\b",
+                           re.IGNORECASE)
+
+
+def says_unofficial(rel):
+    """Does a release say itself that it isn't an official release: marked as a pre-release, or called
+    experimental, unofficial, a fork build, nightly, ... in its title or notes?"""
+    text = f"{rel.get('name') or ''}\n{rel.get('body') or ''}"
+    return bool(rel.get("prerelease")) or bool(SELF_LABELLED.search(fold(text)))
+
+
+def hides_version(said, real, rel):
+    """other_version() for a release's claim, except an early build of a newer version that the release
+    itself labels as one (says_unofficial()): "Release 3.0.0 - Experimental Fork" built from code that
+    still says 2.4.1 announces what it is. Claiming an older version or relabelling one still counts."""
+    return other_version(said, real) and not (said > real and says_unofficial(rel))
+
+
 def shipped_version(full, ref):
     """The app version in a copy's constants.py at ref (also under the package's former name), or None."""
     for package in ("bridgepatcher", "opencore_legacy_patcher"):
@@ -1234,7 +1254,7 @@ def fake_version(full, limit=5):
         shipped = shipped_version(full, rel["tag_name"])
         real = version_key(shipped)
         for claim in (rel["tag_name"], rel.get("name") or ""):
-            if other_version(version_key(claim), real):
+            if hides_version(version_key(claim), real, rel):
                 return (f"its release `{rel['tag_name']}` claims version {cell_text(claim)}, but the code it "
                         f"ships is version {version_label(shipped)}")
     return ""
@@ -1255,12 +1275,13 @@ def version_jump(full, limit=10):
     version. Going back ("4.0.0 alpha 10" → "2.0.0b1") or skipping versions ("4.0.0" → "9.0.0") hides
     how old the code is too. Every release is compared with the last full release before it, so
     pre-releases of a newer version published before the current version's last update don't count
-    (this project does that: "alpha 20.4 Preview" before "alpha 20.3.8"). Returns the reason or ""."""
+    (this project does that: "alpha 20.4 Preview" before "alpha 20.3.8"). Releases that say themselves
+    they aren't official builds (says_unofficial()) aren't judged. Returns the reason or ""."""
     history = sorted(releases(full, limit), key=lambda rel: rel.get("published_at") or rel.get("created_at") or "")
     before = None
     for rel in history:
         key, text = release_version(rel)
-        if not key:
+        if not key or says_unofficial(rel):
             continue
         if before:
             last, last_text = before
@@ -1309,17 +1330,30 @@ def code_changes(full, a, b):
     return sorted(f for f in files if f and not f.startswith(NOT_SHIPPED) and not f.lower().endswith(".md"))
 
 
-def built_from(full, info, tag, sha, tree):
-    """Why the app of a release (info: its Info.plist) wasn't built from the code at the release's
-    tag (sha, tree: that commit and its tree), or "". Builds without a GitHub commit or release URL
-    (built outside a git checkout) can't be told and aren't judged."""
+def build_source(info):
+    """(repository, commit, tag) the app of a release says it was built from (Info.plist "Github" →
+    "Commit URL", see BUILD_URL), commit or tag None; None when it doesn't say."""
     github = info.get("Github") if isinstance(info.get("Github"), dict) else {}
     m = BUILD_URL.fullmatch(str(github.get("Commit URL") or "").strip())
     if not m:
-        return ""
+        return None
     repo, built, built_tag = m.groups()
+    return repo, built, urllib.parse.unquote(built_tag) if built_tag else None
+
+
+def built_from(full, info, tag, sha, tree, labelled=False):
+    """Why the app of a release (info: its Info.plist) wasn't built from the code at the release's
+    tag (sha, tree: that commit and its tree), or "". Builds without a GitHub commit or release URL
+    (built outside a git checkout) can't be told and aren't judged. labelled: the release says it's
+    an unofficial build (says_unofficial()), so a build of another commit of its own repository (an
+    experimental branch) doesn't hide anything; a build of someone else's repository still does."""
+    source = build_source(info)
+    if not source:
+        return ""
+    repo, built, built_tag = source
+    if labelled and repo.lower() == full.lower():
+        return ""
     if built_tag:
-        built_tag = urllib.parse.unquote(built_tag)
         if repo.lower() == full.lower() and built_tag == tag:
             return ""
         what = f"release `{cell_text(built_tag)}` of {repo}"
@@ -1359,15 +1393,23 @@ def check_asset(full, rel, asset, sha, tree):
     if not isinstance(info, dict):
         return None
     app = str(info.get("CFBundleShortVersionString") or "")
-    shipped = shipped_version(full, tag)
+    labelled = says_unofficial(rel)
+    # The app's version is compared with the code it says it was built from, if that's another commit
+    # of this repository (a labelled build of an experimental branch), else with the code at the tag
+    source = build_source(info)
+    code_ref, code_at = tag, "the code at that tag"
+    if labelled and source and source[0].lower() == full.lower() and (source[1] or source[2]):
+        code_ref = source[1] or source[2]
+        code_at = f"the code it was built from (`{cell_text(code_ref)[:12]}`)"
+    shipped = shipped_version(full, code_ref)
     where = f"its release `{cell_text(tag)}` ships `{cell_text(name)}`"
     if version_key(app) and version_key(shipped) and version_key(app) != version_key(shipped):
-        return (f"{where} with app version {version_label(cell_text(app))}, but the code at that tag is "
+        return (f"{where} with app version {version_label(cell_text(app))}, but {code_at} is "
                 f"version {version_label(shipped)}")
     for claim in (tag, rel.get("name") or ""):
-        if other_version(version_key(claim), version_key(app)):
+        if hides_version(version_key(claim), version_key(app), rel):
             return f"{where} with app version {version_label(cell_text(app))}, but claims version {cell_text(claim)}"
-    reason = built_from(full, info, tag, sha, tree)
+    reason = built_from(full, info, tag, sha, tree, labelled)
     return f"{where}, but {reason}" if reason else ""
 
 

@@ -28,7 +28,12 @@ ORIGINAL = os.environ["ORIGINAL_REPO"]
 LABEL = "lookalike-tracker"
 MARKER = "<!-- bridgepatcher-tracker -->"
 STATE_RE = re.compile(r"<!-- tracker-state:([A-Za-z0-9+/=]*) -->")
-TITLE = "⚠️ Fake and lookalike BridgePatcher repositories, websites and articles"
+TITLE = "⚠️ Typosquatting: fake BridgePatcher repositories and websites, and misleading articles"
+# Lookalikes that aren't typosquats (forks, impersonations by description, websites of forks) get an
+# issue of their own, rendered from the state kept in the typosquatting issue (see is_lookalike())
+LOOKALIKE_LABEL = "bridgepatcher-lookalikes"
+LOOKALIKE_MARKER = "<!-- bridgepatcher-lookalikes -->"
+LOOKALIKE_TITLE = "⚠️ Lookalikes of BridgePatcher: malicious forks, impersonations and their websites"
 SECTIONS = ("repos", "sites", "articles")
 TODAY = datetime.date.today().isoformat()
 # Entries no watch has seen for this long are dropped
@@ -105,12 +110,32 @@ def old_key(raw):
     return "sites", key
 
 
-def find_issue():
-    status, _, _ = request("GET", f"/repos/{ORIGINAL}/issues?labels={LABEL}&state=all&per_page=100")
+def is_lookalike(section, entry):
+    """Does an entry go in the lookalike issue instead of the typosquatting one? Forks (listed when
+    malicious), repositories presenting themselves as the project in their description without its name
+    (impersonation watch), repositories listed only for their website's fake 404, and websites of forks
+    or impersonating ones. Copies found by an imitating name, lookalike domains and articles stay."""
+    if section == "repos":
+        return entry.get("source") in ("fork", "impersonation", "typosquat-site")
+    if section == "sites":
+        return bool(entry.get("fork")) or entry.get("source") == "impersonation"
+    return False
+
+
+def dismissed_lookalike(key, d):
+    """is_lookalike() for an entry in the *Dismissed or handled* list."""
+    if "lookalike" in d:
+        return bool(d["lookalike"])
+    section = "repos" if re.fullmatch(r"[\w.-]+/[\w.-]+", key) and "." not in key.split("/")[0] else "sites"
+    return is_lookalike(section, d.get("entry") or {})
+
+
+def find_issue(label=LABEL, marker=MARKER):
+    status, _, _ = request("GET", f"/repos/{ORIGINAL}/issues?labels={label}&state=all&per_page=100")
     if status >= 300:
         raise SystemExit(f"Could not look up the tracker issue (HTTP {status}); try again later.")
-    for issue in paginate(f"/repos/{ORIGINAL}/issues?labels={LABEL}&state=all&per_page=100"):
-        if MARKER in (issue.get("body") or "") and "pull_request" not in issue:
+    for issue in paginate(f"/repos/{ORIGINAL}/issues?labels={label}&state=all&per_page=100"):
+        if marker in (issue.get("body") or "") and "pull_request" not in issue:
             return issue
     return None
 
@@ -171,17 +196,21 @@ class Tracker:
 
     # ---------------------------------------------------------------- reading --
     def _apply_commands(self, state):
-        """/dismiss and /undismiss comments from maintainers, oldest first (the last one wins)."""
-        for c in paginate(f"/repos/{ORIGINAL}/issues/{self.issue['number']}/comments?per_page=100"):
+        """/dismiss and /undismiss comments from maintainers in either issue, oldest first (the last one wins)."""
+        issues = [self.issue] + [i for i in [find_issue(LOOKALIKE_LABEL, LOOKALIKE_MARKER)] if i]
+        comments = [c for i in issues for c in paginate(f"/repos/{ORIGINAL}/issues/{i['number']}/comments?per_page=100")]
+        for c in sorted(comments, key=lambda c: c.get("created_at") or ""):
             if c.get("author_association") not in MAINTAINERS:
                 continue
             for verb, name, reason in COMMAND.findall(c.get("body") or ""):
                 key = norm_key(name)
                 if verb.lower() == "dismiss":
-                    entry = next((state[s].get(key) for s in SECTIONS if key in state[s]), None) or {}
+                    section = next((s for s in SECTIONS if key in state[s]), None)
+                    entry = state[section][key] if section else {}
                     state["dismissed"][key] = {"name": entry.get("name") or name, "reason": cell(reason or "dismissed", 200),
                                                "on": c["created_at"][:10], "by": c["user"]["login"],
-                                               "status": entry.get("status", "")}
+                                               "status": entry.get("status", ""),
+                                               "lookalike": bool(section) and is_lookalike(section, entry)}
                     for s in SECTIONS:
                         state[s].pop(key, None)
                 else:
@@ -252,13 +281,14 @@ class Tracker:
             self.issue = latest
             self._apply_commands(state)
         old = {(s, k): dict(e) for s in SECTIONS for k, e in state[s].items()}
+        lookalikes = find_issue(LOOKALIKE_LABEL, LOOKALIKE_MARKER)
         for section, key, info in self.ops:
             if section == "undismiss":
                 state["dismissed"].pop(key, None)
             else:
                 self._apply(state, section, key, info)
         self._prune(state)
-        news = []
+        news = {False: [], True: []}  # typosquatting issue, lookalike issue
         for section, key, info in self.ops:
             if section == "undismiss":
                 continue
@@ -266,30 +296,50 @@ class Tracker:
             if not e:
                 continue
             was = old.get((section, key))
+            lines = news[is_lookalike(section, e)]
             if was is None:
-                news.append(f"- {section[:-1]} `{e.get('name') or key}` — {cell(status_of(e), 80)}")
+                lines.append(f"- {section[:-1]} `{e.get('name') or key}` — {cell(status_of(e), 80)}")
             elif section == "repos" and status_of(e).startswith("🐛") and not status_of(was).startswith("🐛"):
-                news.append(f"- `{e.get('name') or key}` is now listed as malicious: {cell(status_of(e), 120)}")
+                lines.append(f"- `{e.get('name') or key}` is now listed as malicious: {cell(status_of(e), 120)}")
             elif str(was.get("status", "")).startswith("🔴") and str(e.get("status", "")).startswith(("🟢", "🟠")):
-                news.append(f"- `{e.get('name') or key}` is now online: {cell(e.get('status'), 60)}")
-        body = render(state)
+                lines.append(f"- `{e.get('name') or key}` is now online: {cell(e.get('status'), 60)}")
+        body = render(state, (lookalikes or {}).get("number"))
         if not latest:
-            post(f"/repos/{ORIGINAL}/labels", {"name": LABEL, "color": "b60205",
-                                               "description": "Tracker of lookalikes of this project"})
-            status, data = post(f"/repos/{ORIGINAL}/issues", {"title": TITLE, "body": body, "labels": [LABEL]})
-            if status >= 300:
-                raise SystemExit(f"Could not open the tracker issue (HTTP {status})")
-            self.issue = data
-            self._pin(data)
+            # The lookalike issue is opened on the next run, when it can link to this one
+            self.issue = self._open(LABEL, "Typosquats of this project", TITLE, body)
             return
-        if body != latest["body"]:
-            status, _, _ = request("PATCH", f"/repos/{ORIGINAL}/issues/{latest['number']}", {"body": body})
+        if body != latest["body"] or latest.get("title") != TITLE:
+            status, _, _ = request("PATCH", f"/repos/{ORIGINAL}/issues/{latest['number']}", {"body": body, "title": TITLE})
             if status >= 300:
                 raise SystemExit(f"Could not update the tracker issue (HTTP {status})")
-        if news:
-            post(f"/repos/{ORIGINAL}/issues/{latest['number']}/comments",
-                 {"body": f"**New from the {self.source}:**\n\n" + "\n".join(news[:50])
-                          + ("\n- …" if len(news) > 50 else "") + "\n\nThe list above has been updated."})
+        lookalike_body = render(state, latest["number"], lookalike=True)
+        if not lookalikes:
+            lookalikes = self._open(LOOKALIKE_LABEL, "Malicious forks and impersonations of this project",
+                                    LOOKALIKE_TITLE, lookalike_body)
+            body = render(state, lookalikes["number"])  # link to the new issue
+            request("PATCH", f"/repos/{ORIGINAL}/issues/{latest['number']}", {"body": body})
+            news[True] = []  # a new issue already shows everything
+        elif lookalikes["state"] == "closed":
+            print(f"::notice::The lookalike issue #{lookalikes['number']} is closed, so it isn't updated.")
+            lookalikes, news[True] = None, []
+        elif lookalike_body != lookalikes["body"] or lookalikes.get("title") != LOOKALIKE_TITLE:
+            status, _, _ = request("PATCH", f"/repos/{ORIGINAL}/issues/{lookalikes['number']}",
+                                   {"body": lookalike_body, "title": LOOKALIKE_TITLE})
+            if status >= 300:
+                raise SystemExit(f"Could not update the lookalike issue (HTTP {status})")
+        for issue, lines in ((latest, news[False]), (lookalikes, news[True])):
+            if issue and lines:
+                post(f"/repos/{ORIGINAL}/issues/{issue['number']}/comments",
+                     {"body": f"**New from the {self.source}:**\n\n" + "\n".join(lines[:50])
+                              + ("\n- …" if len(lines) > 50 else "") + "\n\nThe list above has been updated."})
+
+    def _open(self, label, description, title, body):
+        post(f"/repos/{ORIGINAL}/labels", {"name": label, "color": "b60205", "description": description})
+        status, data = post(f"/repos/{ORIGINAL}/issues", {"title": title, "body": body, "labels": [label]})
+        if status >= 300:
+            raise SystemExit(f"Could not open the tracker issue {title!r} (HTTP {status})")
+        self._pin(data)
+        return data
 
     @staticmethod
     def _prune(state):
@@ -317,16 +367,39 @@ class Tracker:
             print("::notice::Couldn't pin the tracker issue; pin it by hand if you want it on top.")
 
 
-def render(state):
-    repos, sites, arts, gone = state["repos"], state["sites"], state["articles"], state["dismissed"]
-    out = [
-        "The GitHub repositories, websites and articles below imitate **BridgePatcher** (formerly OpenCore "
-        "Legacy Patcher T2) or mislead people about it. They are **not** run by this project. Please don't "
-        "download anything from them.",
+def render(state, other_issue=None, lookalike=False):
+    """The typosquatting issue (which also keeps the state), or with lookalike the lookalike issue
+    (see is_lookalike()). other_issue: the other one's number, to link to it."""
+    mine = lambda section, e: is_lookalike(section, e) == lookalike
+    repos = {k: e for k, e in state["repos"].items() if mine("repos", e)}
+    sites = {k: e for k, e in state["sites"].items() if mine("sites", e)}
+    arts = {} if lookalike else state["articles"]
+    gone = {k: d for k, d in state["dismissed"].items() if dismissed_lookalike(k, d) == lookalike}
+    if lookalike:
+        other = f"#{other_issue}" if other_issue else f"the issue labelled `{LABEL}`"
+        intro = [
+            ("The forks and repositories below look like **BridgePatcher** (formerly OpenCore Legacy Patcher T2) "
+             "without imitating its name: forks of this repository that are malicious or mislead people, "
+             "repositories that present themselves as BridgePatcher in their description, and websites published "
+             "from them. They are **not** run by this project. These aren't typosquats: forking is how open "
+             "source is meant to work, so a fork is only listed for what's in its row, never for its name. "
+             f"Repositories and websites that imitate the name are listed in {other}."),
+        ]
+    else:
+        other = f"#{other_issue}" if other_issue else f"the issue labelled `{LOOKALIKE_LABEL}`"
+        intro = [
+            ("The GitHub repositories and websites below imitate the name of **BridgePatcher** (formerly OpenCore "
+             "Legacy Patcher T2), and the articles mislead people about it. They are **not** run by this project. "
+             "Please don't download anything from them."),
+            "",
+            (f"Malicious forks, impersonations by description and their websites aren't typosquats: they're "
+             f"listed in {other}."),
+        ]
+    out = intro + [
         "",
         f"**Official sources:** https://github.com/{ORIGINAL} and https://bridgepatcher.github.io/ . For "
-        "Dortania's OpenCore Legacy Patcher and lookalikes of it, see the upstream warning issue (label "
-        "`upstream-typosquat`).",
+        "Dortania's OpenCore Legacy Patcher, see the upstream warning issues: typosquats (label "
+        "`upstream-typosquat`) and malicious or misleading forks (label `upstream-lookalike-forks`).",
         "",
         "This list is kept up to date automatically by the typosquat, impersonation and lookalike-site "
         "watches. **Subscribe** to this issue to be notified when something new is found.",
@@ -354,13 +427,14 @@ def render(state):
                     "standard one: a site is deployed there and can switch to real content at any moment."]
     else:
         out.append("None right now.")
-    out += ["", f"### Misleading articles ({len(arts)})"]
-    if arts:
-        out += ["| Site | What we found | First seen | Last seen |", "|---|---|---|---|"]
-        out += [f"| `{e.get('name') or k}` | {cell(e.get('what'), 500)} | {e['first_seen']} | {e['last_seen']} |"
-                for k, e in sorted(arts.items())]
-    else:
-        out.append("None right now.")
+    if not lookalike:
+        out += ["", f"### Misleading articles ({len(arts)})"]
+        if arts:
+            out += ["| Site | What we found | First seen | Last seen |", "|---|---|---|---|"]
+            out += [f"| `{e.get('name') or k}` | {cell(e.get('what'), 500)} | {e['first_seen']} | {e['last_seen']} |"
+                    for k, e in sorted(arts.items())]
+        else:
+            out.append("None right now.")
     if gone:
         out += ["", f"<details><summary>Dismissed or handled ({len(gone)})</summary>", "",
                 "| Name | Why | Since |", "|---|---|---|"]
@@ -369,8 +443,9 @@ def render(state):
         out += ["", "</details>"]
     out += [
         "",
-        "<sub>**For maintainers:** comment `/dismiss <name> <reason>` to mark an entry as a false positive or "
-        "handled (it moves to *Dismissed* and is never listed again), or `/undismiss <name>` to list it again. "
+        "<sub>**For maintainers:** comment `/dismiss <name> <reason>` (in either tracker issue) to mark an entry as "
+        "a false positive or handled (it moves to *Dismissed* and is never listed again), or `/undismiss <name>` "
+        "to list it again. "
         "Copies whose issues are enabled get a rename request automatically if they look unintentional; "
         "suspicious ones are only listed, so they can be reported (**Report repository** in their sidebar). "
         "Every copy of this project's code also gets a license violation notice, suspicious or not; renamed "
@@ -381,7 +456,9 @@ def render(state):
         "project's own malware checks), repositories whose website serves a fake 404, copies whose release claims "
         "another version than the code it ships or whose version changes suddenly between releases, and "
         "copies whose release ships an app that isn't the one it shows (another version, or built from "
-        "other code than its tag). Forks of this repository (forks of forks too) are listed only when "
+        "other code than its tag). Releases that say themselves they're experimental, unofficial or pre-release "
+        "builds aren't counted for naming a newer version than their code, or for being built from another "
+        "commit of their own repository. Forks of this repository (forks of forks too) are listed only when "
         "one of these makes them malicious, or when their README sends people to downloads or makes false "
         "claims that this repository's README doesn't; their websites only for a fake 404 or someone else's "
         "downloads. "
@@ -391,7 +468,8 @@ def render(state):
         "are removed. Closing this issue pauses the watches. Names are shown as code on purpose, so they "
         "aren't clickable.</sub>",
         "",
-        MARKER,
-        f"<!-- tracker-state:{base64.b64encode(json.dumps(state, separators=(',', ':')).encode()).decode()} -->",
     ]
+    if lookalike:
+        return "\n".join(out + [LOOKALIKE_MARKER])
+    out += [MARKER, f"<!-- tracker-state:{base64.b64encode(json.dumps(state, separators=(',', ':')).encode()).decode()} -->"]
     return "\n".join(out)

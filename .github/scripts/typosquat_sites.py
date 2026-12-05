@@ -1449,6 +1449,7 @@ def main():
             harmless.add(re.sub(r"#(live|down)$", "", key).rstrip("/"))
             continue
         if r:
+            r["fork"] = fork  # a fork's site goes in the lookalike issue (see bridgepatcher_tracker.is_lookalike())
             results.append(r)
             by_key[key] = r
 
@@ -1460,6 +1461,8 @@ def main():
     new = 0
     for r in sorted(results, key=lambda r: r["host"]):
         section, key, info = tracker_entry(r, tracker)
+        if r.get("fork") and section == "sites":
+            info["fork"] = True
         watched = bool(set(r.get("markers") or []) & {FORMER_HOST_MARK, KNOWN_SITE_MARK, COPYCAT_MARK})
         if tracker.dismissed(key) and not (watched and info.get("status", "")[:1] in ("🟢", "🟠")):
             continue
