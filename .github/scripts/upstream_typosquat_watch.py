@@ -357,7 +357,9 @@ def scan_forks(known, found):
             out[full] = entry
     if not complete:  # forks the walk didn't reach stay listed as they were, without release reasons
         for r, e in known.items():
-            kept = {**e, **dict.fromkeys(RELEASE_FIELDS, "")}
+            # nor files that were only too big to scan (see lookalike_malware.reason_of())
+            kept = {**e, **dict.fromkeys(RELEASE_FIELDS, ""),
+                    "malware": lookalike_malware.reason_of({"reason": e.get("malware")})}
             if e.get("fork") and r not in out and r not in found and (is_malicious(kept) or is_warned(kept)):
                 kept["reasons"] = cell("; ".join([kept[k] for k in MALICIOUS_FIELDS + WARNING_FIELDS if kept.get(k)]
                                                  + [f"fork of {kept.get('parent') or UPSTREAM}"]), 400)
