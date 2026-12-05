@@ -7,7 +7,8 @@ Nothing is posted anywhere except this repository: neither the upstream
 maintainers nor the owners of the listed sites or repositories are contacted.
 Closing the warning issue pauses the workflow; reopening it resumes it.
 Forks are listed for their name only when they use BridgePatcher's former name; otherwise only when
-they're malicious or deceptive (malicious_forks.py, scan_fork_sites()).
+they're malicious or deceptive: malware, a misleading README (malicious_forks.py) or a fake 404
+(scan_fork_sites()). Their own release numbering doesn't count (see scan_forks()).
 """
 
 import base64
@@ -266,13 +267,22 @@ def fork_entry(full, why):
             "status": repo_status(repo)}
 
 
+def no_release_checks(_full, _prior):
+    """Forks of upstream don't get the release checks (see scan_forks())."""
+    return {}
+
+
 def scan_forks(known, found):
     """Malicious forks inside upstream's fork network (forks of forks too, see malicious_forks.py):
-    malware, releases that hide what they are, or a README that misleads. known: the repository
-    entries from earlier runs; found: what scan_repos() found (those aren't checked again).
-    BridgePatcher's own forks are left to its watch (typosquat_watch.py)."""
+    malware, or a README that misleads. known: the repository entries from earlier runs; found: what
+    scan_repos() found (those aren't checked again). BridgePatcher's own forks are left to its watch
+    (typosquat_watch.py).
+    The release checks (malicious_releases()) aren't used here: a fork publishing builds under its own
+    version numbers (an unofficial "3.0.0", "3.0.0-rc.3+m.3", a tag for a side tool) is what forks of
+    upstream normally do, and GitHub shows every fork as "forked from" upstream, so it doesn't pass
+    itself off as the official release. Those checks are for lookalikes found by name (evaluate_repo())."""
     forks, complete = malicious_forks.scan(
-        UPSTREAM, malicious_releases, RELEASE_FIELDS, official=(ISSUE_REPO,), ok_hosts=README_OK_HOSTS,
+        UPSTREAM, no_release_checks, (), official=(ISSUE_REPO,), ok_hosts=README_OK_HOSTS,
         skip={ISSUE_REPO.lower()}, prior=known.get, dry_run=DRY_RUN)
     out = {}
     for full, why in sorted(forks.items()):
@@ -281,8 +291,13 @@ def scan_forks(known, found):
         entry = fork_entry(full, why)
         if entry:
             out[full] = entry
-    if not complete:  # forks the walk didn't reach stay listed as they were
-        out.update({r: e for r, e in known.items() if e.get("fork") and r not in out and r not in found})
+    if not complete:  # forks the walk didn't reach stay listed as they were, without release reasons
+        for r, e in known.items():
+            kept = {**e, **dict.fromkeys(RELEASE_FIELDS, "")}
+            if e.get("fork") and r not in out and r not in found and is_malicious(kept):
+                kept["reasons"] = cell("; ".join([kept[k] for k in MALICIOUS_FIELDS if kept.get(k)]
+                                                 + [f"fork of {kept.get('parent') or UPSTREAM}"]), 400)
+                out[r] = kept
     return out
 
 
@@ -1042,8 +1057,10 @@ def render(state, seen):
             out += ["", ("🐛 *Malicious*: malware was found in its code or latest release, or its releases hide "
                          f"what they really are: they pass off an unreleased development snapshot as an official {PROJECT} "
                          "version, claim another version than their code, change version suddenly, or ship another app "
-                         "than the release shows. A fork is also malicious when its README sends people to downloads or "
-                         "makes false claims that the original's doesn't, or when its website serves a fake 404. "
+                         "than the release shows (these release checks apply to lookalikes found by name, not to forks, "
+                         "which may number their own builds). A fork is malicious when malware was found in it, when its "
+                         "README sends people to downloads or makes false claims that the original's doesn't, or when its "
+                         "website serves a fake 404. "
                          "Don't install them.")]
         if any(mentioned(state, e) for e in repos.values()):
             out += ["", f"If you were mentioned: your repository's name imitates {PROJECT}, so it's listed here "
@@ -1082,7 +1099,8 @@ def render(state, seen):
         "Repositories still using BridgePatcher's former name are always listed, forks included (BridgePatcher's "
         "own forks are listed in its tracker issue when malicious). Other repositories are only listed if they "
         "aren't forks and offer their own downloads or show other impersonation signals; forks (of forks too) "
-        "only when they're malicious. Their releases are compared "
+        "only when they're malicious. The releases of repositories listed by name (not of forks, which "
+        "may number their own builds) are compared "
         "with the official releases and tags and with their own code: one that claims a version that wasn't "
         "officially out when it was published, another version than its code, a sudden version change or "
         "another app than it shows is marked 🐛 malicious, and so is one whose code or latest release contains "
