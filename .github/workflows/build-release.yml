@@ -229,6 +229,19 @@ jobs:
             ./dist/BridgePatcher.pkg
             ./dist/BridgePatcher-Uninstaller.pkg
 
+      # The app refuses an update whose attestation doesn't verify, so check it here
+      # with the app's own code first: if it fails, nothing is uploaded and the release
+      # is taken down, instead of users being unable to update in-app.
+      - name: Verify build attestation like the app
+        if: github.event_name == 'release'
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: >
+          .bridgepatcher-venv/bin/python3 -I .github/scripts/verify_attestation.py
+          --bundle "$ATTESTATION_BUNDLE" --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
+          ./dist/AutoPkg-Assets.pkg ./dist/BridgePatcher.pkg ./dist/BridgePatcher-Uninstaller.pkg
+
       - name: Upload AutoPkg Package to Artifacts
         uses: actions/upload-artifact@v4
         with:

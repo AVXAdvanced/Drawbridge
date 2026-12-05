@@ -38,14 +38,11 @@ datas.append((str(SPEC_DIR / "THIRD-PARTY-NOTICES.txt"), "."))
 
 # sigstore checks the build attestation of updates (bridgepatcher/support/attestation.py)
 # and reads its bundled Sigstore trust root from data files, which PyInstaller doesn't
-# collect on its own. Without sigstore, updates can't be verified once attestations are
-# required, so such a build is refused.
-if importlib.util.find_spec("sigstore") is not None:
-   datas += collect_data_files("sigstore")
-elif constants.UPDATE_ATTESTATION_REQUIRED:
-   raise SystemExit("sigstore is not installed, but UPDATE_ATTESTATION_REQUIRED is set: this build could never install an update")
-else:
-   print("WARNING: sigstore is not installed, this build can't verify the build attestation of updates")
+# collect on its own. A build without sigstore could never install an update, so it's
+# refused.
+if importlib.util.find_spec("sigstore") is None:
+   raise SystemExit("sigstore is not installed (requirements.txt): this build could never verify or install an update")
+datas += collect_data_files("sigstore")
 
 
 a = Analysis([str(SPEC_DIR / 'BridgePatcher-GUI.command')],

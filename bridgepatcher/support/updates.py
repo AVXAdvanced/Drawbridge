@@ -320,22 +320,23 @@ def verify_package_attestation(download_url: str, sha256: str, release: Optional
     The attestation bundle is downloaded from the same release as the package, the
     same way as its checksum files.
 
+    There is no fallback for a release without one: a missing attestation is refused
+    like a forged one, otherwise anyone able to replace the package could simply
+    delete it. The updater only offers releases newer than the running build, and
+    build-release.yml attests every release and checks the attestation with this
+    code before uploading anything.
+
     Parameters:
         download_url (str): browser_download_url of the package
         sha256 (str):       the package's SHA256 (published, or computed from the download)
         release (dict):     the release's GitHub API entry, if the caller already has it
 
     Returns:
-        (True, "") if the attestation verifies, or if attestations aren't required yet
-        (constants.UPDATE_ATTESTATION_REQUIRED) - a failure is then only logged.
-        (False, reason) otherwise.
+        (True, "") if the attestation verifies, (False, reason) otherwise
     """
     error = _package_attestation_error(download_url, sha256, release)
-    if error is None:
-        return True, ""
-    if constants.UPDATE_ATTESTATION_REQUIRED:
+    if error is not None:
         return False, error
-    logging.warning(f"Build attestation not verified, not required yet: {error}")
     return True, ""
 
 

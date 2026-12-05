@@ -24,11 +24,6 @@ LEGACY_APP_INSTALL_DIRECTORY: str = "/Library/Application Support/albert-mueller
 INSTALLER_PKG_NAME:        str = f"{APP_NAME}.pkg"
 UNINSTALLER_PKG_NAME:      str = f"{APP_NAME}-Uninstaller.pkg"
 LEGACY_UNINSTALLER_PKG_NAME: str = "OpenCore-Patcher-Uninstaller.pkg"
-# Whether an update is only offered and installed if its build attestation verifies
-# (support/attestation.py). Off while releases without one are still current: until
-# then a missing or failing attestation is only logged. Turn on once every release the
-# updater can offer carries one, and only in a build that bundles sigstore.
-UPDATE_ATTESTATION_REQUIRED: bool = False
 NVRAM_GUID:          str = "4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102"
 NVRAM_PREFIX:        str = f"{APP_NAME}-"
 LEGACY_NVRAM_PREFIX: str = "OCLP-"

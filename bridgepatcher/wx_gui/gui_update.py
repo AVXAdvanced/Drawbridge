@@ -260,7 +260,7 @@ class UpdateFrame(wx.Frame):
         # --- Phase 0: Verification ---
         # Nothing is extracted, installed or handed to the macOS Installer unless the
         # downloaded file matches the SHA256 its release publishes right now and its
-        # build attestation verifies (while attestations are required).
+        # build attestation verifies.
         logging.info("Verify update")
         wx.CallAfter(self._update_status_label, "Verifying update...")
         try:
