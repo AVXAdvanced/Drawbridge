@@ -259,7 +259,8 @@ class UpdateFrame(wx.Frame):
         """
         # --- Phase 0: Verification ---
         # Nothing is extracted, installed or handed to the macOS Installer unless the
-        # downloaded file matches the SHA256 its release publishes right now.
+        # downloaded file matches the SHA256 its release publishes right now and its
+        # build attestation verifies (while attestations are required).
         logging.info("Verify update")
         wx.CallAfter(self._update_status_label, "Verifying update...")
         try:
@@ -399,7 +400,8 @@ class UpdateFrame(wx.Frame):
 
     def _handle_verification_failure(self, error_msg: str) -> None:
         """
-        Main thread: the downloaded update didn't pass the SHA256 check and was deleted.
+        Main thread: the downloaded update didn't pass the SHA256 or build attestation
+        check and was deleted.
 
         Nothing was installed, so return to the window the update came from instead of
         closing the app - also for a mandatory update, which can't be installed from
@@ -468,7 +470,8 @@ class UpdateFrame(wx.Frame):
 
     def _verify_download(self) -> tuple:
         """
-        Check the downloaded file against the SHA256 its release publishes
+        Check the downloaded file against the SHA256 its release publishes, and its
+        build attestation (updates.verify_package_attestation())
 
         The checksum files are fetched again right before installing, so a release
         whose checksums were removed or changed after the download started is not
@@ -497,6 +500,12 @@ class UpdateFrame(wx.Frame):
                 f"(expected: {published}, got: {actual}). It may have been corrupted or tampered with."
             )
         logging.info("Update verified: SHA256 matches the published checksum")
+
+        # The checksum only shows the file is the one on the release. Whether the
+        # release workflow built it is checked again right before installing.
+        attested, attestation_error = updates.verify_package_attestation(self.url, actual)
+        if not attested:
+            return False, attestation_error
         return True, ""
 
     def _extract_update(self) -> bool:

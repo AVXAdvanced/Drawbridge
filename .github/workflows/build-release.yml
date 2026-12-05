@@ -28,6 +28,10 @@ jobs:
     name: Build BridgePatcher
     needs: gate
     runs-on: macos-15
+    permissions: &build-permissions
+      contents: write      # upload the packages to the release
+      id-token: write      # Sigstore signing certificate for the build attestation
+      attestations: write  # store the build attestation with GitHub
     # A failure here isn't final: build-x64 takes over, and the run only fails if that
     # fails too. Whether this job got through every step is reported by `built`.
     continue-on-error: true
@@ -210,6 +214,21 @@ jobs:
           --installer-signing-identity "$APPLICATION_SIGNING_IDENTITY"
           --notarization-apple-id "${{ env.NOTARIZATION_APPLE_ID }}" --notarization-team-id "${{ env.NOTARIZATION_TEAM_ID }}"
 
+      # Build provenance of the packages, checked by the in-app updater before it offers
+      # or installs an update (bridgepatcher/support/attestation.py). Signed through
+      # Sigstore with a certificate for this workflow run, this release's tag and the
+      # "release" trigger, so a package uploaded any other way has none. Created before
+      # the upload, so the packages never appear on the release without it.
+      - name: Attest build provenance
+        id: attest
+        if: github.event_name == 'release'
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            ./dist/AutoPkg-Assets.pkg
+            ./dist/BridgePatcher.pkg
+            ./dist/BridgePatcher-Uninstaller.pkg
+
       - name: Upload AutoPkg Package to Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -242,13 +261,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
+          set -euo pipefail
+          # The attestation covers all three packages. It goes next to the installer,
+          # where the in-app updater looks for it.
+          cp "$ATTESTATION_BUNDLE" ./dist/BridgePatcher.pkg.sigstore.json
+
           # --clobber: if an earlier attempt was taken down after uploading only some of the
           # packages, publishing the release again replaces them instead of failing.
           gh release upload "$RELEASE_TAG" \
             ./dist/AutoPkg-Assets.pkg \
             ./dist/BridgePatcher.pkg \
             ./dist/BridgePatcher-Uninstaller.pkg \
+            ./dist/BridgePatcher.pkg.sigstore.json \
             --clobber \
             --repo "$GITHUB_REPOSITORY"
 
@@ -265,6 +291,7 @@ jobs:
       !cancelled() && needs.gate.result == 'success' &&
       needs.build.outputs.built != 'true'
     runs-on: macos-15-intel
+    permissions: *build-permissions
     env: *build-env
     steps: *build-steps
 
