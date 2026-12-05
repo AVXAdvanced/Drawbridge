@@ -106,9 +106,12 @@ allow_codesign() {
     unset KC_PASS
 }
 
-leaf_sha1() {
-    security find-certificate -c "${CERT_NAME}" -Z "${SIGNING_KEYCHAIN}" 2>/dev/null \
-        | awk '/SHA-1 hash:/ { print toupper($3); exit }'
+# SHA-256 of the certificate: what the helper pins (make CERT_SHA256=...) and
+# verify-signature.sh compares
+leaf_sha256() {
+    security find-certificate -c "${CERT_NAME}" -p "${SIGNING_KEYCHAIN}" 2>/dev/null \
+        | openssl x509 -noout -fingerprint -sha256 2>/dev/null \
+        | sed 's/^.*=//; s/://g' | tr '[:lower:]' '[:upper:]'
 }
 
 delete_identities_in() {
@@ -127,10 +130,10 @@ delete_identities_in() {
 finish() {
     security lock-keychain "${SIGNING_KEYCHAIN}" 2>/dev/null || true
     echo
-    echo "Leaf-Zertifikat SHA-1 / leaf certificate SHA-1: $(leaf_sha1)"
+    echo "Leaf-Zertifikat SHA-256 / leaf certificate SHA-256: $(leaf_sha256)"
     echo "    Notieren - verify-signature.sh vergleicht damit."
     echo "    Write it down - verify-signature.sh compares against it."
-    echo "    Optional fest einbauen / optionally hard-code: make CERT_SHA1=$(leaf_sha1)"
+    echo "    Optional fest einbauen / optionally hard-code: make CERT_SHA256=$(leaf_sha256)"
 }
 
 # ----------------------------------------------------------------- Export --
@@ -187,7 +190,7 @@ if [[ "${FORCE}" -eq 0 ]]; then
     fi
     if [[ "${in_signing}" -eq 1 ]]; then
         echo "Zertifikat vorhanden / certificate already exists. Nichts zu tun / nothing to do."
-        echo "SHA-1: $(leaf_sha1)"
+        echo "SHA-256: $(leaf_sha256)"
         exit 0
     fi
 else

@@ -44,16 +44,20 @@ A self signed release build keeps the caller check without paying for an Apple D
 
 ### What the helper checks (release builds)
 
-1. Its own signature must validate. The SHA-1 of its **leaf certificate** becomes the pin.
+1. Its own signature must validate. Its **leaf certificate** becomes the pin. If it was built with
+   `make CERT_SHA256=...`, that certificate must also have exactly this SHA-256, otherwise the helper refuses to run.
 2. The **running** parent process must satisfy
 
    ```
-   identifier "com.bridgepatcher.bridgepatcher" and certificate leaf = H"<that SHA-1>"
+   identifier "com.bridgepatcher.bridgepatcher"
    ```
 
    checked with `SecCodeCheckValidity` (running process) and `SecStaticCodeCheckValidity` (strict, on disk) - a
    modified app or a signature blob grafted onto another binary fails.
-3. The caller must use the hardened runtime (otherwise error 172), so DYLD injection or a debugger cannot turn the
+3. The SHA-256 of the leaf certificate of that validated signature must equal the SHA-256 of the helper's own. The
+   requirement has no `certificate leaf = H"..."` clause on purpose: that hash is always SHA-1, and the certificate
+   check doesn't rely on SHA-1 at all.
+4. The caller must use the hardened runtime (otherwise error 172), so DYLD injection or a debugger cannot turn the
    genuine app into a client.
 
 So **app and helper must be signed with the same certificate**, and the app with the hardened runtime.
@@ -82,8 +86,9 @@ being used by the scripts and `Build-Project.command` as long as no `bridgepatch
 Only `codesign` may use the key, the keychain locks after 5 minutes idle and on sleep, and `Build-Project.command`
 locks it after every build.
 
-At the end it prints the certificate's **SHA-1**. Write it down: `verify-signature.sh` compares against it, and you
-can hard-code it into the helper (step 2).
+At the end it prints the certificate's **SHA-256**. Write it down: `verify-signature.sh` compares against it, and you
+can hard-code it into the helper (step 2). Running the script again with the certificate already in place prints it
+again.
 
 Why a separate keychain: with a self signed certificate the private key *is* the trust root. Unlocked in the login
 keychain, anything running as your user could sign a client the helper accepts. If the script finds the certificate
@@ -108,7 +113,7 @@ make                                   # release build - keeps the caller check
 Optional:
 
 ```
-make CERT_SHA1=<SHA-1 from step 1>     # also hard-code your certificate into the binary
+make CERT_SHA256=<SHA-256 from step 1> # also hard-code your certificate into the binary
 make ARCHS="-arch x86_64 -arch arm64"  # force Universal (default is Intel-only before macOS 11 Big Sur)
 make CLIENT_ID=<bundle identifier>     # only if you changed the app's bundle identifier
 ```
@@ -165,11 +170,11 @@ A self signed build is not notarized, so Gatekeeper still warns on first launch.
 check that it is your build:
 
 ```
-./verify-signature.sh                                  # installed app + helper, SHA-1 from the signing keychain
-./verify-signature.sh <app> <helper> <SHA-1>           # explicit paths / SHA-1 (e.g. after --export)
+./verify-signature.sh                                  # installed app + helper, SHA-256 from the signing keychain
+./verify-signature.sh <app> <helper> <SHA-256>         # explicit paths / SHA-256 (e.g. after --export)
 ```
 
-It compares the leaf certificate SHA-1 of app and helper with yours, runs the exact requirement the helper enforces,
+It compares the leaf certificate SHA-256 of app and helper with yours, runs the exact requirement the helper enforces,
 and checks the hardened runtime and the helper's permissions. Only if it ends with "All checks passed", open the app:
 right-click > Open, or on macOS 15 and newer System Settings > Privacy & Security > "Open Anyway".
 
@@ -182,9 +187,9 @@ Keep the key off the machine between builds (optional, recommended):
 ./create-signing-certificate.sh --import /Volumes/USB/bridgepatcher-signing.p12   # before the next build
 ```
 
-The SHA-1 stays the same after export/import, so app and helper keep working.
+The SHA-256 stays the same after export/import, so app and helper keep working.
 
-If you **replace** the certificate (`--force`), the SHA-1 changes: rebuild and re-sign **both** the helper and the
+If you **replace** the certificate (`--force`), the SHA-256 changes: rebuild and re-sign **both** the helper and the
 app and reinstall them. An old helper refuses a newly signed app and vice versa.
 
 Maintainers: commit the rebuilt helper binary, otherwise the packaged builds keep using the old one.
