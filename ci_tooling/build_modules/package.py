@@ -69,10 +69,15 @@ class GeneratePackage:
     release can't be used for a downgrade attack.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, nightly: bool = False) -> None:
         """
         Initialize
+
+        nightly: GitHub Actions build of a push, never published on a release. The
+        installer then warns that it's an untested, unverified nightly build instead of
+        looking for a published checksum it can't have (see package_scripts.py).
         """
+        self._nightly = nightly
         self._files = {
             f"./dist/{constants.APP_BUNDLE_NAME}": f"{constants.APP_INSTALL_DIRECTORY}/{constants.APP_BUNDLE_NAME}",
             "./ci_tooling/privileged_helper_tool/com.bridgepatcher.privileged-helper": "/Library/PrivilegedHelperTools/com.bridgepatcher.privileged-helper",
@@ -127,7 +132,10 @@ class GeneratePackage:
 
         _welcome += "\n\nAdditionally, a shortcut for BridgePatcher will be added in the '/Applications' folder."
         _welcome += "\n\nThis package will not 'Install OpenCore' or install any 'Root Patches' on your machine. If required, you can run BridgePatcher to install any patches you may need."
-        _welcome += "\n\nWhen you click Install, this package checks its own SHA256 checksum against the ones published on the official release. If it doesn't match, or can't be checked, a warning appears and you can cancel the installation. You can also check it yourself in Terminal with `shasum -a 256` and compare it with SHA256SUMS on the release page."
+        if self._nightly:
+            _welcome += "\n\n**This is a nightly build.** GitHub Actions built it automatically from the latest code in the repository, not for a release. It is not tested and not verified yet: no checksum is published for it and it has no build attestation. If an attacker got access to the BridgePatcher repository, a nightly build could contain malware. When you click Install, a warning appears and you can cancel the installation. Unless you need a change that isn't released yet, install the latest release instead."
+        else:
+            _welcome += "\n\nWhen you click Install, this package checks its own SHA256 checksum against the ones published on the official release. If it doesn't match, or can't be checked, a warning appears and you can cancel the installation. You can also check it yourself in Terminal with `shasum -a 256` and compare it with SHA256SUMS on the release page."
         _welcome += f"\n\nFor more information on BridgePatcher usage, see our [documentation]({constants.Constants().guide_link}) and [GitHub repository]({constants.Constants().repo_link})."
         _welcome += "\n\nA copy of LICENSE.txt, including the upstream BSD 4-Clause terms and the additional terms for this fork, is included in the application and can be found in the Settings Tab."
         _welcome += "\n\n"
@@ -210,7 +218,7 @@ class GeneratePackage:
             pkg_bundle_id="com.bridgepatcher.bridgepatcher-uninstaller",
             pkg_version=constants.Constants().patcher_version,
             pkg_background="./ci_tooling/pkg_assets/PkgBackground-Uninstaller.png",
-            pkg_preinstall_script=self._write_temp_script(GenerateScripts().uninstall()),
+            pkg_preinstall_script=self._write_temp_script(GenerateScripts(nightly=self._nightly).uninstall()),
             pkg_as_distribution=True,
             pkg_title="BridgePatcher Uninstaller",
             pkg_welcome=self._generate_uninstaller_welcome(),
@@ -230,8 +238,8 @@ class GeneratePackage:
                 pkg_allow_relocation=False,
                 pkg_as_distribution=True,
                 pkg_background="./ci_tooling/pkg_assets/PkgBackground-Installer.png",
-                pkg_preinstall_script=self._write_temp_script(GenerateScripts().preinstall_pkg()),
-                pkg_postinstall_script=self._write_temp_script(GenerateScripts().postinstall_pkg()),
+                pkg_preinstall_script=self._write_temp_script(GenerateScripts(nightly=self._nightly).preinstall_pkg()),
+                pkg_postinstall_script=self._write_temp_script(GenerateScripts(nightly=self._nightly).postinstall_pkg()),
                 pkg_file_structure=self._files,
                 pkg_title=constants.APP_NAME,
                 pkg_welcome=self._generate_installer_welcome(),
@@ -245,8 +253,8 @@ class GeneratePackage:
             pkg_allow_relocation=False,
             pkg_as_distribution=True,
             pkg_background="./ci_tooling/pkg_assets/PkgBackground-AutoPkg.png",
-            pkg_preinstall_script=self._write_temp_script(GenerateScripts().preinstall_autopkg()),
-            pkg_postinstall_script=self._write_temp_script(GenerateScripts().postinstall_autopkg()),
+            pkg_preinstall_script=self._write_temp_script(GenerateScripts(nightly=self._nightly).preinstall_autopkg()),
+            pkg_postinstall_script=self._write_temp_script(GenerateScripts(nightly=self._nightly).postinstall_autopkg()),
             pkg_file_structure=self._autopkg_files,
             pkg_title="AutoPkg Assets",
             pkg_welcome=self._generate_autopkg_welcome(),
