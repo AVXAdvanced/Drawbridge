@@ -42,7 +42,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: .github/scripts
+          # bridgepatcher/ holds constants.py, whose version ends the user agent (user_agent.py)
+          sparse-checkout: |
+            .github/scripts
+            bridgepatcher
 
       # The status digest (summary of all issues/discussions) is cached for a few
       # hours so not every question burns the free Gemini quota.

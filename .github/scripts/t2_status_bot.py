@@ -20,6 +20,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from user_agent import user_agent
+
 TOKEN = os.environ["GITHUB_TOKEN"]
 REPO = os.environ["GITHUB_REPOSITORY"]
 OWNER, NAME = REPO.split("/")
@@ -104,7 +106,7 @@ def http(method, url, body=None):
         "Accept": "application/vnd.github+json",
         "Content-Type": "application/json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "t2-status-bot",
+        "User-Agent": user_agent(),
     })
     for attempt in range(4):
         try:

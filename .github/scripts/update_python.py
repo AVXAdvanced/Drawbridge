@@ -60,6 +60,8 @@ import urllib.request
 import warnings
 from pathlib import Path
 
+from user_agent import user_agent
+
 ROOT = Path(os.environ.get("ROOT_DIR") or Path(__file__).resolve().parents[2]).resolve()
 PIN_FILE = ROOT / ".python-version"
 VENV = ROOT / ".bridgepatcher-venv"
@@ -131,7 +133,7 @@ def installable_versions(manifest: list) -> list:
 
 def command_latest(_args) -> int:
     current = read_pin()
-    request = urllib.request.Request(SETUP_PYTHON_MANIFEST, headers={"User-Agent": "bridgepatcher-python-update"})
+    request = urllib.request.Request(SETUP_PYTHON_MANIFEST, headers={"User-Agent": user_agent()})
     with urllib.request.urlopen(request, timeout=30) as response:
         manifest = json.load(response)
 

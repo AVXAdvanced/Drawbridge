@@ -34,6 +34,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
+from user_agent import user_agent
+
 # Biggest asset read (our BridgePatcher.pkg is about 1 GB)
 MAX_ASSET_BYTES = int(os.environ.get("RELEASE_ASSET_MAX_MB", "2048")) * 1024 * 1024
 # Biggest xar table of contents, Info.plist and total unpacked payload that are read
@@ -59,7 +61,7 @@ class Hashed:
         parts = urllib.parse.urlsplit(url)
         if parts.scheme != "https" or parts.hostname not in DOWNLOAD_HOSTS:
             raise ValueError(f"not a GitHub download URL: {url}")
-        req = urllib.request.Request(url, headers={"User-Agent": "typosquat-watch"})
+        req = urllib.request.Request(url, headers={"User-Agent": user_agent()})
         self._response = urllib.request.urlopen(req, timeout=60)  # https checked above
         self.digest = hashlib.sha256()
         self.size = 0

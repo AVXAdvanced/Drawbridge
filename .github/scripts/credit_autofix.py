@@ -49,6 +49,8 @@ import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
 
+from user_agent import user_agent
+
 WRITE = "--write" in sys.argv
 ARGS = [a for a in sys.argv[1:] if a != "--write"]
 ROOT = ARGS[0] if ARGS else "."
@@ -115,7 +117,7 @@ def api(path):
         return None
     req = urllib.request.Request("https://api.github.com" + path, headers={
         "Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "credit-autofix"})
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": user_agent()})
     for _ in range(4):
         try:
             with urllib.request.urlopen(req, timeout=30) as r:

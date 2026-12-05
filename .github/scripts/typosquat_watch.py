@@ -56,6 +56,7 @@ import lookalike_malware
 
 # Reads the app a release asset ships, for fake_release()
 import release_assets
+from user_agent import user_agent
 
 API = "https://api.github.com"
 TOKEN = os.environ["GH_TOKEN"]
@@ -98,7 +99,7 @@ HEADERS = {
     "Authorization": f"Bearer {TOKEN}",
     "Accept": "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "typosquat-watch",
+    "User-Agent": user_agent(),
 }
 
 # --------------------------------------------------------------------- API --

@@ -63,6 +63,10 @@ import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 
+# Run with python3 -I, which leaves this folder off sys.path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from user_agent import user_agent
+
 # The repository to update: ROOT_DIR, or the checkout this script lives in
 ROOT = Path(os.environ.get("ROOT_DIR") or Path(__file__).resolve().parents[2]).resolve()
 OUR_REPO = os.environ.get("GITHUB_REPOSITORY") or "bridgepatcher/BridgePatcher"
@@ -145,7 +149,7 @@ CHECK_ERRORS = (UpdateError, OSError, ValueError, KeyError, TypeError, struct.er
 
 
 def github_api(path: str):
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "bridgepatcher-efi-payload-update"}
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": user_agent()}
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -263,7 +267,7 @@ class OpenCoreSource:
         digest = asset.get("digest") or ""
         if not digest.startswith("sha256:"):
             raise UpdateError(f"{asset_name} has no SHA-256 digest on GitHub, can't verify the download")
-        req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "bridgepatcher-efi-payload-update"})
+        req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": user_agent()})
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as r:
             content = r.read()
         if hashlib.sha256(content).hexdigest() != digest.removeprefix("sha256:").lower():
