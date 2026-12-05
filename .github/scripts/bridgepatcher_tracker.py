@@ -22,6 +22,11 @@ import json
 import os
 import re
 
+import lookalike_triage as triage
+from lookalike_triage import (  # noqa: F401 (MAINTAINERS is imported from here, see cleanup_old_issues.py)
+    COMMAND,
+    MAINTAINERS,
+)
 from typosquat_watch import paginate, post, request
 
 ORIGINAL = os.environ["ORIGINAL_REPO"]
@@ -43,7 +48,6 @@ RESOLVED_DAYS = int(os.environ.get("TRACKER_RESOLVED_DAYS", "3"))
 # Entries deleted or made private (🔴) this many days in a row move to *Dismissed or handled*
 # (they come back if they go online again)
 HANDLED_DAYS = int(os.environ.get("TRACKER_HANDLED_DAYS", "1"))
-MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 # Fields of a repository entry that make it malicious while they hold a reason (set and cleared by
 # the watches): what each one is called in the Status column
 MALICIOUS = {
@@ -63,8 +67,6 @@ OLD_ISSUES = {
     "misattributed-article": re.compile(r"<!-- typosquat-site:(\S+) -->"),
     "impersonation": re.compile(r"<!-- impersonation:(\S+) -->"),
 }
-# What a /dismiss or /undismiss comment looks like
-COMMAND = re.compile(r"^\s*/(dismiss|undismiss)\s+`?([^\s`]+)`?\s*(.*)$", re.I | re.M)
 
 
 def online(status):
@@ -196,25 +198,45 @@ class Tracker:
 
     # ---------------------------------------------------------------- reading --
     def _apply_commands(self, state):
-        """/dismiss and /undismiss comments from maintainers in either issue, oldest first (the last one wins)."""
+        """/dismiss and /undismiss comments from maintainers in either issue, oldest first (the last one
+        wins), then dismissals by a false-positive / allowlisted label on an issue disputing an entry
+        (see lookalike_triage.py). Label dismissals are rebuilt every time, so removing the label lists
+        the entry again. Returns what labels dismissed: {issue number: [names]}."""
         issues = [self.issue] + [i for i in [find_issue(LOOKALIKE_LABEL, LOOKALIKE_MARKER)] if i]
-        comments = [c for i in issues for c in paginate(f"/repos/{ORIGINAL}/issues/{i['number']}/comments?per_page=100")]
-        for c in sorted(comments, key=lambda c: c.get("created_at") or ""):
-            if c.get("author_association") not in MAINTAINERS:
-                continue
-            for verb, name, reason in COMMAND.findall(c.get("body") or ""):
-                key = norm_key(name)
-                if verb.lower() == "dismiss":
-                    section = next((s for s in SECTIONS if key in state[s]), None)
-                    entry = state[section][key] if section else {}
-                    state["dismissed"][key] = {"name": entry.get("name") or name, "reason": cell(reason or "dismissed", 200),
-                                               "on": c["created_at"][:10], "by": c["user"]["login"],
-                                               "status": entry.get("status", ""),
-                                               "lookalike": bool(section) and is_lookalike(section, entry)}
-                    for s in SECTIONS:
-                        state[s].pop(key, None)
-                else:
-                    state["dismissed"].pop(key, None)
+
+        def dismiss(key, reason, by, on, via=""):
+            section = next((s for s in SECTIONS if key in state[s]), None)
+            entry = state[section][key] if section else {}
+            state["dismissed"][key] = {"name": entry.get("name") or key, "reason": cell(reason or "dismissed", 200),
+                                       "on": on, "by": by, "status": entry.get("status", ""),
+                                       "lookalike": bool(section) and is_lookalike(section, entry),
+                                       **({"via": via} if via else {})}
+            for s in SECTIONS:
+                state[s].pop(key, None)
+
+        for verb, key, reason, by, on in triage.commands(paginate, ORIGINAL, issues):
+            key = norm_key(key)
+            if verb == "dismiss":
+                dismiss(key, reason, by, on)
+            else:
+                state["dismissed"].pop(key, None)
+        before = {k: d for k, d in state["dismissed"].items() if d.get("via")}
+        for k in before:
+            del state["dismissed"][k]
+        by_label = {}
+        for issue, names in triage.labelled(paginate, ORIGINAL, (LABEL, LOOKALIKE_LABEL)):
+            for key in sorted(norm_key(n) for n in names):
+                listed = any(key in state[s] for s in SECTIONS)
+                if key in state["dismissed"] or not (listed or key in before):
+                    continue  # dismissed already, or not one of this tracker's entries
+                if listed:
+                    by_label.setdefault(issue["number"], []).append(state[next(s for s in SECTIONS if key in state[s])]
+                                                                    [key].get("name") or key)
+                dismiss(key, f"false positive (#{issue['number']})", "label",
+                        (issue.get("closed_at") or issue.get("updated_at") or "")[:10], f"#{issue['number']}")
+                if key in before:  # keep what was known about it
+                    state["dismissed"][key].update({k: v for k, v in before[key].items() if k in ("name", "lookalike", "status")})
+        return by_label
 
     def dismissed(self, key):
         """Dismissed by a maintainer. Entries the tracker moved to *handled* itself (deleted or made
@@ -279,7 +301,7 @@ class Tracker:
         state = load_state(latest["body"]) if latest else self.state
         if latest:
             self.issue = latest
-            self._apply_commands(state)
+            triage.report("BridgePatcher", self._apply_commands(state))
         old = {(s, k): dict(e) for s in SECTIONS for k, e in state[s].items()}
         lookalikes = find_issue(LOOKALIKE_LABEL, LOOKALIKE_MARKER)
         for section, key, info in self.ops:
