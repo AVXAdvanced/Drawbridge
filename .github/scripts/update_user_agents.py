@@ -34,9 +34,11 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from user_agent import user_agent
+
 # The repository to update: ROOT_DIR, or the checkout this script lives in
 ROOT = Path(os.environ.get("ROOT_DIR") or Path(__file__).resolve().parents[2]).resolve()
-SEARCH_DIRS = ("bridgepatcher", "ci_tooling")
+SEARCH_DIRS = ("bridgepatcher", "ci_tooling", ".github/scripts")
 
 CHROME_URL = "https://versionhistory.googleapis.com/v1/chrome/platforms/mac/channels/stable/versions?pageSize=20"
 EDGE_URL = "https://edgeupdates.microsoft.com/api/products"
@@ -54,7 +56,7 @@ def vtuple(version: str) -> tuple:
 
 
 def fetch_json(url: str):
-    req = urllib.request.Request(url, headers={"User-Agent": "bridgepatcher-user-agent-update", "Accept": "application/json"})
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent(ROOT), "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
 

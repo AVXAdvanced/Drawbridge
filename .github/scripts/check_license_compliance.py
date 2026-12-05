@@ -31,6 +31,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from user_agent import user_agent
+
 UPSTREAM_URL = "https://raw.githubusercontent.com/dortania/OpenCore-Legacy-Patcher/main/LICENSE.txt"
 ACKNOWLEDGEMENT = "This product includes software developed by Dortania and OpenCore Legacy Patcher contributors."
 
@@ -49,7 +51,7 @@ def norm(text: str) -> str:
 
 
 def fetch_upstream() -> str | None:
-    request = urllib.request.Request(UPSTREAM_URL, headers={"User-Agent": "bridgepatcher-license-check"})
+    request = urllib.request.Request(UPSTREAM_URL, headers={"User-Agent": user_agent()})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.read().decode("utf-8")
@@ -121,7 +123,7 @@ def check_readme(root: Path, errors: list, rel: str = README_PATH, required: boo
 
 def check_website(errors: list) -> None:
     """The deployed homepage must show the acknowledgement (in the footer)."""
-    request = urllib.request.Request(WEBSITE_URL, headers={"User-Agent": "bridgepatcher-license-check"})
+    request = urllib.request.Request(WEBSITE_URL, headers={"User-Agent": user_agent()})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             page = response.read().decode("utf-8", "replace")

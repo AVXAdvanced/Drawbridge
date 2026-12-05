@@ -71,7 +71,7 @@ jobs:
           git config core.hooksPath /dev/null
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           # Use the script from the commit this run started on, main is checked out below
-          cp .github/scripts/update_user_agents.py "$RUNNER_TEMP/"
+          cp .github/scripts/update_user_agents.py .github/scripts/user_agent.py "$RUNNER_TEMP/"
 
           # Always start from the latest main, so the PR never carries stale bumps
           git fetch -q "$remote" "refs/heads/$BASE"

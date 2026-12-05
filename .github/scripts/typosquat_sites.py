@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bridgepatcher_tracker import Tracker  # noqa: E402
 from typosquat_watch import (MAX_DIST, contains_name, fold, get, lev, paginate, request,  # noqa: E402
                              skeleton, summary, variants)
+from user_agent import user_agent
 
 ORIGINAL = os.environ["ORIGINAL_REPO"]
 DRY_RUN = os.environ.get("DRY_RUN", "true").lower() == "true"
@@ -167,7 +168,7 @@ PRIOR_CASE = ("For a real example of how such a site operated and was taken down
               "write-up on opencorelegacypatcher.com: "
               "https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1120")
 MARKER = "<!-- typosquat-site:{} -->"
-UA = f"Mozilla/5.0 (compatible; typosquat-site-watch; +https://github.com/{ORIGINAL})"
+UA = user_agent()
 HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 DOWNLOAD_EXT = re.compile(r"\.(dmg|pkg|zip|app|exe|iso)(\?|#|$)", re.I)
 # A link or button also counts as a download when its label says so, even if the URL has

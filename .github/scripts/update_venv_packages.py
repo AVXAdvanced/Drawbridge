@@ -83,6 +83,7 @@ from packaging.utils import (
     parse_wheel_filename,
 )
 from packaging.version import InvalidVersion, Version
+from user_agent import user_agent
 
 # The repository to update: ROOT_DIR, or the checkout this script lives in
 ROOT = Path(os.environ.get("ROOT_DIR") or Path(__file__).resolve().parents[2]).resolve()
@@ -137,7 +138,7 @@ CPU_TYPES = {7: "i386", 0x01000007: "x86_64", 0x0100000C: "arm64"}
 
 
 def fetch_json(url: str):
-    req = urllib.request.Request(url, headers={"User-Agent": "bridgepatcher-venv-update", "Accept": "application/json"})
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent(), "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
 
