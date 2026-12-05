@@ -9,6 +9,9 @@
 # Findings go to the log as annotations and to the step summary; the raw clamscan
 # output is kept in $RUNNER_TEMP/clamav.txt.
 #
+# --max-filesize is ClamAV's maximum: it can't scan files of 2 GiB or more (larger files are
+# skipped; lookalike_malware.py notes them). Keep CLAMAV_MAX_FILESIZE there in step.
+#
 # Usage: clamav_tree_scan.sh [repo-root]
 # Exit:  0 = clean, 1 = malware found, 2 = ClamAV couldn't finish the scan
 set -uo pipefail
@@ -22,7 +25,7 @@ docker run --rm --network none --entrypoint clamscan \
   clamav/clamav:stable \
   --recursive --infected --no-summary \
   --exclude-dir='^/scan/\.git$' \
-  --max-filesize=200M --max-scansize=400M \
+  --max-filesize=2047M --max-scansize=4000M \
   /scan > "$out" 2> "$err"
 rc=$?
 
