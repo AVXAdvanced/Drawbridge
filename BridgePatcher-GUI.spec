@@ -4,7 +4,10 @@ import os
 import sys
 import time
 import subprocess
+import importlib.util
 from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_data_files
 
 # Fix: Use PyInstaller's built-in global 'SPECPATH' instead of '__file__'
 try:
@@ -32,6 +35,14 @@ if (SPEC_DIR / "DortaniaInternalResources.dmg").exists():
 datas.append((str(SPEC_DIR / "LICENSE.txt"), "."))
 # License notices of the bundled open-source kexts (checked by .github/scripts/check_kext_licenses.py)
 datas.append((str(SPEC_DIR / "THIRD-PARTY-NOTICES.txt"), "."))
+
+# sigstore checks the build attestation of updates (bridgepatcher/support/attestation.py)
+# and reads its bundled Sigstore trust root from data files, which PyInstaller doesn't
+# collect on its own. A build without sigstore could never install an update, so it's
+# refused.
+if importlib.util.find_spec("sigstore") is None:
+   raise SystemExit("sigstore is not installed (requirements.txt): this build could never verify or install an update")
+datas += collect_data_files("sigstore")
 
 
 a = Analysis([str(SPEC_DIR / 'BridgePatcher-GUI.command')],

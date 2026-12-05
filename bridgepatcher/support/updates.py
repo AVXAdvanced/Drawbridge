@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote
 from typing import Optional, Union
 from packaging import version
 from datetime import date
+from . import attestation
 from . import network_handler
 from . import subprocess_wrapper
 from . import global_settings
@@ -309,6 +310,66 @@ def published_sha256(download_url: str, release: Optional[dict] = None) -> tuple
     if len(digests) > 1:
         return None, f"The release's checksum files ({', '.join(found_files)}) publish different SHA256 checksums for {asset_name}."
     return digests.pop(), ""
+
+
+def verify_package_attestation(download_url: str, sha256: str, release: Optional[dict] = None) -> tuple[bool, str]:
+    """
+    Check that a release package was built by the release workflow of the
+    repository it's downloaded from (see attestation.py)
+
+    The attestation bundle is downloaded from the same release as the package, the
+    same way as its checksum files.
+
+    There is no fallback for a release without one: a missing attestation is refused
+    like a forged one, otherwise anyone able to replace the package could simply
+    delete it. The updater only offers releases newer than the running build, and
+    build-release.yml attests every release and checks the attestation with this
+    code before uploading anything.
+
+    Parameters:
+        download_url (str): browser_download_url of the package
+        sha256 (str):       the package's SHA256 (published, or computed from the download)
+        release (dict):     the release's GitHub API entry, if the caller already has it
+
+    Returns:
+        (True, "") if the attestation verifies, (False, reason) otherwise
+    """
+    error = _package_attestation_error(download_url, sha256, release)
+    if error is not None:
+        return False, error
+    return True, ""
+
+
+def _package_attestation_error(download_url: str, sha256: str, release: Optional[dict]) -> Optional[str]:
+    """
+    Why a package's build attestation doesn't verify, None if it does
+    """
+    base_url, _, asset_name = str(download_url).rpartition("/")
+    asset_name = unquote(asset_name)
+    match = _RELEASE_DOWNLOAD_URL.match(base_url)
+    if not match or not asset_name:
+        return f"Not a GitHub release download link: {download_url}"
+    owner, repo, tag = match.groups()
+
+    bundle_file = attestation.bundle_name(asset_name)
+    bundle_url = f"{base_url}/{quote(bundle_file)}"
+    status, response, reason = _fetch_release_file(bundle_url)
+    if status == _FETCH_UNREACHABLE:
+        logging.warning(f"Could not download {bundle_file}: {reason}")
+        api_url = release_asset_api_url(bundle_url, release)
+        if api_url:
+            status, response, reason = _fetch_release_file(api_url, accept=API_ASSET_DOWNLOAD_HEADERS["Accept"])
+    if status == _FETCH_ABSENT:
+        return f"The release has no build attestation ({bundle_file}) for {asset_name}."
+    if status != _FETCH_OK:
+        return f"The build attestation of {asset_name} couldn't be downloaded from GitHub ({reason})."
+
+    try:
+        attestation.verify_package(response.content, sha256, asset_name, f"{owner}/{repo}", unquote(tag))
+    except attestation.AttestationError as e:
+        return f"The build attestation of {asset_name} doesn't verify: {e}"
+    logging.info(f"Build attestation verified: {asset_name} ({sha256}) was built by {owner}/{repo}'s release workflow for {unquote(tag)}")
+    return None
 
 
 # The release notes end with the asset information: the SHA256 checksums that
@@ -886,6 +947,11 @@ class CheckBinaryUpdates:
                     )
                 return None
             logging.info(f"Published SHA256 of {asset['name']}: {expected_sha256}")
+            attested, attestation_error = verify_package_attestation(asset["browser_download_url"], expected_sha256, release=data_set)
+            if not attested:
+                logging.warning(f"Not offering {data_set['tag_name']}: {attestation_error}")
+                self.last_error = f"{constants.APP_NAME} {latest_remote_version} is available, but it can't be verified: {attestation_error}"
+                return None
             self.latest_details = {
                 "SHA256": expected_sha256,
                 "Name": asset["name"],

@@ -9,3 +9,4 @@ markdown2
 macos-pkg-builder
 mac-signing-buddy
 rich
+sigstore
