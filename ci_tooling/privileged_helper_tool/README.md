@@ -49,14 +49,14 @@ A self signed release build keeps the caller check without paying for an Apple D
 2. The **running** parent process must satisfy
 
    ```
-   identifier "com.bridgepatcher.bridgepatcher" and certificate leaf = H"<SHA-1 of that certificate>"
+   identifier "com.bridgepatcher.bridgepatcher"
    ```
 
    checked with `SecCodeCheckValidity` (running process) and `SecStaticCodeCheckValidity` (strict, on disk) - a
    modified app or a signature blob grafted onto another binary fails.
-3. The SHA-256 of the leaf certificate of the caller's validated signature must equal the SHA-256 of the helper's own.
-   The code requirement language only takes a SHA-1 certificate hash, which is why step 2 still names it; a
-   certificate that merely collides with ours in SHA-1 fails here.
+3. The SHA-256 of the leaf certificate of that validated signature must equal the SHA-256 of the helper's own. The
+   requirement has no `certificate leaf = H"..."` clause on purpose: that hash is always SHA-1, and the certificate
+   check doesn't rely on SHA-1 at all.
 4. The caller must use the hardened runtime (otherwise error 172), so DYLD injection or a debugger cannot turn the
    genuine app into a client.
 

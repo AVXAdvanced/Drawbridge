@@ -52,11 +52,11 @@ if [[ ${#expectedSHA256} -eq 40 || ( -z "$expectedSHA256" && -n "$legacyExpected
     exit 1
 fi
 
-# Hash of the leaf certificate a binary is signed with: $1 = path, $2 = 256 or 1
-function _leafHash() {
+# SHA-256 of the leaf certificate a binary is signed with
+function _leafSHA256() {
     local tmpDir=$(/usr/bin/mktemp -d)
     /usr/bin/codesign -d --extract-certificates="$tmpDir/cert" "$1" >/dev/null 2>&1
-    [[ -f "$tmpDir/cert0" ]] && /usr/bin/shasum -a "$2" "$tmpDir/cert0" | /usr/bin/awk '{ print toupper($1) }'
+    [[ -f "$tmpDir/cert0" ]] && /usr/bin/shasum -a 256 "$tmpDir/cert0" | /usr/bin/awk '{ print toupper($1) }'
     /bin/rm -rf "$tmpDir"
 }
 
@@ -70,10 +70,8 @@ for label target in "App   " "$appPath" "Helper" "$helperPath"; do
     fi
 done
 
-appSHA256=$(_leafHash "$appPath" 256)
-helperSHA256=$(_leafHash "$helperPath" 256)
-# Only for the code requirement below: its language takes no other certificate hash
-helperSHA1=$(_leafHash "$helperPath" 1)
+appSHA256=$(_leafSHA256 "$appPath")
+helperSHA256=$(_leafSHA256 "$helperPath")
 
 if [[ -z "$expectedSHA256" && -f "$SIGNING_KEYCHAIN" ]]; then
     expectedSHA256=$(/usr/bin/security find-certificate -c "$CERT_NAME" -p "$SIGNING_KEYCHAIN" 2>/dev/null \
@@ -98,12 +96,11 @@ else
     _fail "No expected SHA-256 to compare against - cannot tell whether this is your build."
 fi
 
-# Same requirement the helper enforces at runtime (it also compares the SHA-256 above)
-if [[ -n "$helperSHA1" ]] && /usr/bin/codesign --verify --strict \
-        -R="identifier \"$CLIENT_ID\" and certificate leaf = H\"$helperSHA1\"" "$appPath" 2>/dev/null; then
-    echo "[ok] App satisfies the helper's requirement (identifier $CLIENT_ID + leaf pin)"
+# Same requirement the helper enforces at runtime; the certificate is the SHA-256 comparison above
+if /usr/bin/codesign --verify --strict -R="identifier \"$CLIENT_ID\"" "$appPath" 2>/dev/null; then
+    echo "[ok] App satisfies the helper's requirement (identifier $CLIENT_ID)"
 else
-    _fail "App does NOT satisfy: identifier \"$CLIENT_ID\" and certificate leaf = H\"$helperSHA1\""
+    _fail "App does NOT satisfy: identifier \"$CLIENT_ID\""
 fi
 
 if /usr/bin/codesign -dvv "$appPath" 2>&1 | /usr/bin/grep -q "flags=.*runtime"; then
