@@ -44,16 +44,20 @@
         identifier "<BRIDGEPATCHER_CLIENT_IDENTIFIER>"
 
     and its signature validates (dynamically for the running process, strictly
-    for the code on disk), the SHA-256 of the leaf certificate of that validated
-    signature equals the SHA-256 of ours, and it uses the hardened runtime.
+    for the code on disk), the leaf certificate of that validated signature is
+    ours (see isPinnedLeafCertificate()), and it uses the hardened runtime.
 
     The pin is the leaf certificate of THIS helper's own, validated signature, so
     the helper only trusts apps signed with the exact certificate it was signed
     with - nothing that merely has a matching bundle ID or a look-alike chain.
-    It is compared by SHA-256 only. The requirement deliberately has no
-    "certificate leaf = H\"...\"" clause: that hash is always SHA-1 (Security's
-    requirement interpreter hashes the certificate with SHA-1 for it), and the
-    certificate check must not depend on SHA-1.
+    The requirement deliberately has no "certificate leaf = H\"...\"" clause:
+    that hash is always SHA-1 (Security's requirement interpreter hashes the
+    certificate with SHA-1 for it), and the code requirement language has no
+    other way to bind one exact certificate. So the helper compares the
+    certificate itself, with independent checks that each refuse on their own:
+    the exact DER bytes, the SHA-256 and, if built in, the hard-coded SHA-256.
+    A mistake in one of them (for example in the hashing) is still caught by
+    the others. No check depends on SHA-1.
     Build with -DBRIDGEPATCHER_PINNED_LEAF_SHA256=\"<64 hex chars>\" (make CERT_SHA256=...)
     to additionally hard-code the expected SHA-256; the helper then also refuses
     to run if its own signature does not carry that certificate.
@@ -152,6 +156,42 @@ static NSString *certificateSHA256(NSData *der) {
     return hexString(digest, CC_SHA256_DIGEST_LENGTH);
 }
 
+#ifdef BRIDGEPATCHER_PINNED_LEAF_SHA256
+// The certificate is the one hard-coded at build time (make CERT_SHA256=...)
+static BOOL matchesBuiltInPin(NSData *leaf) {
+    return leaf != nil &&
+           [certificateSHA256(leaf) caseInsensitiveCompare:@BRIDGEPATCHER_PINNED_LEAF_SHA256] == NSOrderedSame;
+}
+#endif
+
+/*
+    Is the caller's leaf certificate (DER) exactly our own? Independent checks,
+    each of which refuses on its own, so one being wrong doesn't let a foreign
+    certificate through:
+      1. the DER bytes are identical (no hashing involved),
+      2. the SHA-256 values are well-formed and equal,
+      3. with a built-in pin, the caller's certificate matches it as well.
+*/
+static BOOL isPinnedLeafCertificate(NSData *leaf, NSData *pinnedLeaf) {
+    if (leaf.length == 0 || pinnedLeaf.length == 0) {
+        return NO;
+    }
+    if (![leaf isEqualToData:pinnedLeaf]) {
+        return NO;
+    }
+    NSString *leafSHA256 = certificateSHA256(leaf);
+    if (leafSHA256.length != CC_SHA256_DIGEST_LENGTH * 2 ||
+        ![leafSHA256 isEqualToString:certificateSHA256(pinnedLeaf)]) {
+        return NO;
+    }
+#ifdef BRIDGEPATCHER_PINNED_LEAF_SHA256
+    if (!matchesBuiltInPin(leaf)) {
+        return NO;
+    }
+#endif
+    return YES;
+}
+
 /*
     Validate this helper's own signature and return its leaf certificate (DER) -
     the pin every caller is checked against. nil = refuse.
@@ -173,7 +213,7 @@ static NSData *validatedSelfLeafCertificate(NSString *processPath) {
     CFRelease(selfCode);
 
 #ifdef BRIDGEPATCHER_PINNED_LEAF_SHA256
-    if (leaf == nil || [certificateSHA256(leaf) caseInsensitiveCompare:@BRIDGEPATCHER_PINNED_LEAF_SHA256] != NSOrderedSame) {
+    if (!matchesBuiltInPin(leaf)) {
         return nil;
     }
 #endif
@@ -191,8 +231,8 @@ static int validateCaller(NSData *pinnedLeaf) {
         return BRIDGEPATCHER_PHT_ERROR_PARENT_PATH_MISSING;
     }
 
-    // Identifier only: the certificate is checked by SHA-256 below, once the
-    // signature it belongs to has been validated.
+    // Identifier only: the certificate is checked below, once the signature it
+    // belongs to has been validated.
     NSString *requirementString = [NSString stringWithFormat:
         @"identifier \"%s\"", BRIDGEPATCHER_CLIENT_IDENTIFIER];
 
@@ -231,10 +271,10 @@ static int validateCaller(NSData *pinnedLeaf) {
         goto out;
     }
 
-    // The certificate the validated signature was made with must be ours, by SHA-256.
+    // The certificate the validated signature was made with must be ours.
     // Without a certificate (unsigned or ad-hoc signed) the caller is refused.
     callerLeaf = leafCertificateData((__bridge NSDictionary *)guestInfo);
-    if (callerLeaf == nil || ![certificateSHA256(callerLeaf) isEqualToString:certificateSHA256(pinnedLeaf)]) {
+    if (!isPinnedLeafCertificate(callerLeaf, pinnedLeaf)) {
         goto out;
     }
 
