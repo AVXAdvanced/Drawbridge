@@ -218,8 +218,10 @@ def scan(root, release_checks, check_fields, official=(), ok_hosts=(), skip=(), 
 
         fresh = (TODAY - datetime.timedelta(days=lookalike_malware.RESCAN_DAYS)).isoformat()
         due = sorted((f for f, rec in records.items() if has_own(rec)
-                      and not (scanned(rec) and scan_date(rec) > fresh)),
-                     key=lambda f: (scanned(records[f]), scan_date(records[f])))
+                      and not (scanned(rec) and scan_date(rec) > fresh
+                               and not lookalike_malware.outdated(rec.get("malware_scan")))),
+                     key=lambda f: (not lookalike_malware.outdated(records[f].get("malware_scan")),
+                                    scanned(records[f]), scan_date(records[f])))
         left, lookalike_malware.SCANS_LEFT[0] = lookalike_malware.SCANS_LEFT[0], SCANS_PER_RUN
         try:
             for full in due:
@@ -236,7 +238,7 @@ def scan(root, release_checks, check_fields, official=(), ok_hosts=(), skip=(), 
     fields = tuple(check_fields) + (MALWARE, README)
     found = {}
     for full, rec in records.items():
-        rec[MALWARE] = (rec.get("malware_scan") or {}).get("reason", "")
+        rec[MALWARE] = lookalike_malware.reason_of(rec.get("malware_scan"))
         if any(rec.get(k) for k in fields):
             found[full] = {**{k: rec.get(k) or "" for k in fields},
                            "parent": rec["parent"],
