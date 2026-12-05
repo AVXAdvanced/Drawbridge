@@ -8,6 +8,10 @@ import os
 from bridgepatcher import constants
 from bridgepatcher.support import global_settings
 
+# Apple's captive network check page. Plain HTTP, so a Wi-Fi login page can take it over
+# and show itself when the installer opens it for the user to sign in.
+SIGN_IN_URL = "http://captive.apple.com/hotspot-detect.html"
+
 # Identifiers of legacy installs, only used to find and clean them up
 DORTANIA_DOMAIN = "com.dortania.opencore-legacy-patcher"
 LEGACY_DOMAIN   = "com.albert-mueller.opencore-legacy-patcher"
@@ -40,7 +44,23 @@ LEGACY_EXECUTABLE_PATHS = [
 ]
 
 
-_VERIFY_BODY = '    local packageHash=""\n    if [[ -f $pathToPackage ]]; then\n        packageHash=$(/usr/bin/shasum -a 256 "$pathToPackage" | /usr/bin/awk \'{print $1}\')\n        echo "Package SHA256: $packageHash"\n    else\n        echo "Package file not found ($pathToPackage), can\'t compute its checksum"\n    fi\n\n    local url list reached=0 unrecognized=0\n    for url in $checksumUrls; do\n        list=$(/usr/bin/curl --fail --silent --location --max-time 20 --retry 1 --retry-delay 2 "$url" 2>/dev/null) || continue\n        # A captive portal or filtering proxy answers with its own page and HTTP 200.\n        # That is not a checksum file: count it as a failed download, not as a mismatch,\n        # or a genuine package gets a false tampering warning.\n        if ! print -r -- "$list" | /usr/bin/grep -qE \'^[0-9a-fA-F]{64}[[:space:]]+[*]?[^[:space:]]\'; then\n            echo "Ignoring $url: the response contains no SHA256 checksums (captive portal or filtering proxy?)"\n            unrecognized=1\n            continue\n        fi\n        reached=1\n        if [[ -n $packageHash ]] && print -r -- "$list" | /usr/bin/grep -qiE -- "^${packageHash}[[:space:]]"; then\n            echo "Verified: checksum matches $url"\n            return 0\n        fi\n    done\n\n    local reason\n    if [[ -z $packageHash ]]; then\n        reason="The installer couldn\'t compute this package\'s checksum."\n    elif (( reached )); then\n        reason="Its SHA256 checksum doesn\'t match any checksum published for version @VERSION@."\n    elif (( unrecognized )); then\n        reason="The published checksums for version @VERSION@ couldn\'t be downloaded: the network answered with its own page instead (a Wi-Fi login page or a filter). Sign in to the network or use another one, then run the installer again."\n    else\n        reason="The published checksums for version @VERSION@ couldn\'t be downloaded (no internet connection, or this version was never released)."\n    fi\n    echo "WARNING: this package is not verified. $reason"\n\n    # \'installer\' on the command line (the app\'s own updater, MDM): nobody to ask\n    if [[ -n $COMMAND_LINE_INSTALL ]]; then\n        echo "Command line install, continuing without asking"\n        return 0\n    fi\n\n    local consoleUser=$(/usr/bin/stat -f%Su /dev/console)\n    if [[ -z $consoleUser || $consoleUser == root || $consoleUser == loginwindow ]]; then\n        echo "No logged-in user to confirm installing an unverified package, cancelling"\n        return 1\n    fi\n\n    local answer\n    answer=$(/bin/launchctl asuser $(/usr/bin/id -u $consoleUser) /usr/bin/sudo -u $consoleUser \\\n        /usr/bin/osascript - "$reason" "${packageHash:-unknown}" 2>/dev/null <<\'APPLESCRIPT\'\non run argv\n    set msg to "This build of BridgePatcher @VERSION@ has not been verified and could include malware." & return & return & (item 1 of argv) & return & return & "Official builds are only published on @SOURCES@. Only continue if you built this package yourself or fully trust where you downloaded it." & return & return & "SHA256: " & (item 2 of argv)\n    try\n        set r to display dialog msg with title "Unverified BridgePatcher build" buttons {"Cancel Installation", "Install Anyway"} default button "Cancel Installation" cancel button "Cancel Installation" with icon caution giving up after 600\n        if gave up of r then return "cancel"\n        return button returned of r\n    on error\n        return "cancel"\n    end try\nend run\nAPPLESCRIPT\n)\n    if [[ $answer == "Install Anyway" ]]; then\n        echo "User chose to install the unverified package"\n        return 0\n    fi\n    echo "Installation of the unverified package cancelled"\n    return 1\n'
+_VERIFY_BODY = '    local packageHash=""\n    if [[ -f $pathToPackage ]]; then\n        packageHash=$(/usr/bin/shasum -a 256 "$pathToPackage" | /usr/bin/awk \'{print $1}\')\n        echo "Package SHA256: $packageHash"\n    else\n        echo "Package file not found ($pathToPackage), can\'t compute its checksum"\n    fi\n\n    local url list reached unrecognized\n    while true; do\n        reached=0 unrecognized=0\n        for url in $checksumUrls; do\n            list=$(/usr/bin/curl --fail --silent --location --max-time 20 --retry 1 --retry-delay 2 "$url" 2>/dev/null) || continue\n            # A captive portal or filtering proxy answers with its own page and HTTP 200.\n            # That is not a checksum file: count it as a failed download, not as a mismatch,\n            # or a genuine package gets a false tampering warning.\n            if ! print -r -- "$list" | /usr/bin/grep -qE \'^[0-9a-fA-F]{64}[[:space:]]+[*]?[^[:space:]]\'; then\n                echo "Ignoring $url: the response contains no SHA256 checksums (captive portal or filtering proxy?)"\n                unrecognized=1\n                continue\n            fi\n            reached=1\n            if [[ -n $packageHash ]] && print -r -- "$list" | /usr/bin/grep -qiE -- "^${packageHash}[[:space:]]"; then\n                echo "Verified: checksum matches $url"\n                return 0\n            fi\n        done\n\n        # Only pages instead of checksums, as from a Wi-Fi login page: let the user sign\n        # in and check again, instead of warning and making them start over.\n        if (( ! unrecognized || reached )) || [[ -z $packageHash ]]; then\n            break\n        fi\n        _signInToNetwork || break\n    done\n\n    local reason\n    if [[ -z $packageHash ]]; then\n        reason="The installer couldn\'t compute this package\'s checksum."\n    elif (( reached )); then\n        reason="Its SHA256 checksum doesn\'t match any checksum published for version @VERSION@."\n    elif (( unrecognized )); then\n        reason="The published checksums for version @VERSION@ couldn\'t be downloaded: the network answered with its own page instead (a Wi-Fi login page or a filter). Sign in to the network or use another one, then run the installer again."\n    else\n        reason="The published checksums for version @VERSION@ couldn\'t be downloaded (no internet connection, or this version was never released)."\n    fi\n    _confirmUnverifiedPackage "Unverified BridgePatcher build" \\\n        "This build of BridgePatcher @VERSION@ has not been verified and could include malware." \\\n        "$reason" \\\n        "Official builds are only published on @SOURCES@. Only continue if you built this package yourself or fully trust where you downloaded it." \\\n        "$packageHash"\n'
+
+# Nightly builds (GitHub Actions builds of a push, Build-Project.command --nightly-build)
+# have no published checksum, so only the nightly warning is shown.
+_VERIFY_NIGHTLY_BODY = '    local packageHash=""\n    if [[ -f $pathToPackage ]]; then\n        packageHash=$(/usr/bin/shasum -a 256 "$pathToPackage" | /usr/bin/awk \'{print $1}\')\n        echo "Package SHA256: $packageHash"\n    else\n        echo "Package file not found ($pathToPackage), can\'t compute its checksum"\n    fi\n\n    # A nightly build is made by GitHub Actions for a push, not for a release, so no\n    # checksum is ever published for it: looking one up could only fail and show the\n    # warning for a tampered release build.\n    echo "Nightly build: no published checksum to check it against"\n    _confirmUnverifiedPackage "Nightly BridgePatcher build" \\\n        "This is a nightly build of BridgePatcher @VERSION@. GitHub Actions built it automatically from the latest code in the repository, not for a release." \\\n        "Nightly builds are not tested and not verified yet: no checksum is published for them and they have no build attestation. If an attacker got access to the BridgePatcher repository, a nightly build could contain malware." \\\n        "Nightly builds are only made on @SOURCES@ (Actions tab). Only continue if you need a change that isn\'t released yet and you trust where you downloaded this package. Otherwise, install the latest release instead." \\\n        "$packageHash"\n'
+
+# Asks the logged-in user whether to install a package that couldn't be verified.
+# Arguments: dialog title, headline, reason, advice, the package's SHA256.
+_CONFIRM_UNVERIFIED_BODY = '    local title=$1 headline=$2 reason=$3 advice=$4 packageHash=$5\n    echo "WARNING: this package is not verified. $headline $reason"\n\n    # \'installer\' on the command line (the app\'s own updater, MDM): nobody to ask\n    if [[ -n $COMMAND_LINE_INSTALL ]]; then\n        echo "Command line install, continuing without asking"\n        return 0\n    fi\n\n    local consoleUser\n    if ! consoleUser=$(_consoleUser); then\n        echo "No logged-in user to confirm installing an unverified package, cancelling"\n        return 1\n    fi\n\n    local answer\n    answer=$(_runAsConsoleUser $consoleUser /usr/bin/osascript - "$title" "$headline" "$reason" "$advice" "${packageHash:-unknown}" 2>/dev/null <<\'APPLESCRIPT\'\non run argv\n    set msg to (item 2 of argv) & return & return & (item 3 of argv) & return & return & (item 4 of argv) & return & return & "SHA256: " & (item 5 of argv)\n    try\n        set r to display dialog msg with title (item 1 of argv) buttons {"Cancel Installation", "Install Anyway"} default button "Cancel Installation" cancel button "Cancel Installation" with icon caution giving up after 600\n        if gave up of r then return "cancel"\n        return button returned of r\n    on error\n        return "cancel"\n    end try\nend run\nAPPLESCRIPT\n)\n    if [[ $answer == "Install Anyway" ]]; then\n        echo "User chose to install the unverified package"\n        return 0\n    fi\n    echo "Installation of the unverified package cancelled"\n    return 1\n'
+
+# Find the logged-in user and run a command as them (dialogs, opening a browser).
+_CONSOLE_USER_FUNCTIONS = 'function _consoleUser() {\n    local consoleUser=$(/usr/bin/stat -f%Su /dev/console)\n    if [[ -z $consoleUser || $consoleUser == root || $consoleUser == loginwindow ]]; then\n        return 1\n    fi\n    echo $consoleUser\n}\n\nfunction _runAsConsoleUser() {\n    local consoleUser=$1\n    shift\n    /bin/launchctl asuser $(/usr/bin/id -u $consoleUser) /usr/bin/sudo -u $consoleUser "$@"\n}\n'
+
+# Lets the user sign in to a network whose login page answered instead of the
+# published checksums. Returns 0 to check again, 1 to give up (the warning follows).
+# @SIGN_IN_URL@: an unencrypted page the login page can take over.
+_SIGN_IN_TO_NETWORK_BODY = '    # \'installer\' on the command line (the app\'s own updater, MDM): nobody to sign in\n    if [[ -n $COMMAND_LINE_INSTALL ]]; then\n        return 1\n    fi\n\n    local consoleUser\n    if ! consoleUser=$(_consoleUser); then\n        echo "No logged-in user to sign in to the network"\n        return 1\n    fi\n\n    local answer opened=0\n    while true; do\n        answer=$(_runAsConsoleUser $consoleUser /usr/bin/osascript - "$opened" 2>/dev/null <<\'APPLESCRIPT\'\non run argv\n    set msg to "The installer couldn\'t check this BridgePatcher package yet: the network answered with its own page instead of the published checksums. This usually means you have to sign in to the Wi-Fi first, for example in a hotel or an office." & return & return & "Click Open Login Page and sign in in the browser window that opens. Then come back here and click Check Again, and the installation continues."\n    set defaultButton to "Open Login Page"\n    if (item 1 of argv) is "1" then set defaultButton to "Check Again"\n    try\n        set r to display dialog msg with title "Sign in to the network" buttons {"Skip Check", "Open Login Page", "Check Again"} default button defaultButton cancel button "Skip Check" with icon caution giving up after 600\n        if gave up of r then return "skip"\n        return button returned of r\n    on error\n        return "skip"\n    end try\nend run\nAPPLESCRIPT\n)\n        case $answer in\n            "Open Login Page")\n                # Plain HTTP on purpose: a login page can only take over an unencrypted\n                # request. Opened in the user\'s own browser, as the user, never as root.\n                echo "Opening the network\'s login page"\n                _runAsConsoleUser $consoleUser /usr/bin/open "@SIGN_IN_URL@"\n                opened=1\n                ;;\n            "Check Again")\n                echo "Checking the published checksums again"\n                return 0\n                ;;\n            *)\n                echo "Signing in to the network skipped"\n                return 1\n                ;;\n        esac\n    done\n'
 
 
 class ZSHFunctions:
@@ -515,12 +535,15 @@ class ZSHFunctions:
         return _script
 
 
-    def generate_verify_package(self) -> str:
+    def generate_verify_package(self, nightly: bool = False) -> str:
         """
         ZSH function that checks the installer's SHA256 against the checksums published on
         the release of this version (SHA256SUMS) in every update channel's
         repository. If it matches none, the user has to confirm the install in a warning
         dialog; cancelling makes the preinstall script, and so the installation, fail.
+
+        A nightly build is never published on a release, so it has no checksum to match:
+        it warns that it's an untested, unverified nightly build instead.
         """
         version = constants.Constants().patcher_version
         repos = [channel["repo"].rstrip("/") for channel in constants.Constants().update_channels.values()]
@@ -528,11 +551,49 @@ class ZSHFunctions:
 
         _script = ""
         _script += "function _verifyPackage() {\n"
-        _script += "    local -a checksumUrls=(\n"
-        for repo in repos:
-            _script += f"        \"{repo}/releases/download/{version}/SHA256SUMS\"\n"
-        _script += "    )\n"
-        _script += _VERIFY_BODY.replace("@VERSION@", version).replace("@SOURCES@", sources)
+        if nightly:
+            _script += _VERIFY_NIGHTLY_BODY.replace("@VERSION@", version).replace("@SOURCES@", sources)
+        else:
+            _script += "    local -a checksumUrls=(\n"
+            for repo in repos:
+                _script += f"        \"{repo}/releases/download/{version}/SHA256SUMS\"\n"
+            _script += "    )\n"
+            _script += _VERIFY_BODY.replace("@VERSION@", version).replace("@SOURCES@", sources)
+        _script += "}\n"
+
+        return _script
+
+
+    def generate_console_user_functions(self) -> str:
+        """
+        ZSH functions to find the logged-in user and run a command as them
+        """
+        return _CONSOLE_USER_FUNCTIONS
+
+
+    def generate_sign_in_to_network(self) -> str:
+        """
+        ZSH function that lets the user sign in to the network when a Wi-Fi login page
+        answered instead of the published checksums: it opens the login page in the
+        user's browser and checks again once they're signed in, so the installation
+        continues instead of failing the check.
+        """
+        _script = ""
+        _script += "function _signInToNetwork() {\n"
+        _script += _SIGN_IN_TO_NETWORK_BODY.replace("@SIGN_IN_URL@", SIGN_IN_URL)
+        _script += "}\n"
+
+        return _script
+
+
+    def generate_confirm_unverified_package(self) -> str:
+        """
+        ZSH function that asks the logged-in user whether to install a package that
+        couldn't be verified. Returns 1 (cancel) unless they choose "Install Anyway".
+        """
+        _script = ""
+        _script += "function _confirmUnverifiedPackage() {\n"
+        _script += _CONFIRM_UNVERIFIED_BODY
         _script += "}\n"
 
         return _script
@@ -656,8 +717,10 @@ class ZSHFunctions:
 
 class GenerateScripts:
 
-    def __init__(self):
+    def __init__(self, nightly: bool = False):
         self.zsh_functions = ZSHFunctions()
+        # Nightly build (Build-Project.command --nightly-build): see generate_verify_package()
+        self.nightly = nightly
 
         self.files = [
             SHIM_APP_PATH,
@@ -777,7 +840,13 @@ class GenerateScripts:
         _script += self.zsh_functions.generate_preinstall_main()
         if not is_autopkg:
             _script += "\n"
-            _script += self.zsh_functions.generate_verify_package()
+            _script += self.zsh_functions.generate_console_user_functions()
+            _script += "\n"
+            _script += self.zsh_functions.generate_sign_in_to_network()
+            _script += "\n"
+            _script += self.zsh_functions.generate_confirm_unverified_package()
+            _script += "\n"
+            _script += self.zsh_functions.generate_verify_package(nightly=self.nightly)
         _script += "\n\n"
 
         _script += "# MARK: Main\n"

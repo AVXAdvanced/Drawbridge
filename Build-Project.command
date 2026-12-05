@@ -417,6 +417,7 @@ def main() -> None:
     parser.add_argument("--no-install-openssl", action="store_true", help="Fail instead of installing OpenSSL 3 via MacPorts when it is missing")
     parser.add_argument("--use-python-openssl", action="store_true", help="Use the OpenSSL 3 bundled with this Python (python.org builds) instead of MacPorts' openssl3")
     parser.add_argument("--update-channel", type=str, default=None, choices=["official"], help="Set the default update channel for this build")
+    parser.add_argument("--nightly-build", action="store_true", help="Mark the packages as a nightly build (GitHub Actions build that isn't a release): the installer warns that it's untested and unverified instead of checking for a published checksum")
 
     # Steps
     parser.add_argument("--run-as-individual-steps", action="store_true")
@@ -504,7 +505,7 @@ def main() -> None:
                 "postinstall_autopkg.txt",
                 "uninstall.txt"
             ]
-            print_scripts.main()
+            print_scripts.main(nightly=args.nightly_build)
             for file in files:
                 result = subprocess.run(["/bin/zsh", "-n", file], text=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
                 if result.returncode == 0 and result.stderr == "" and result.stdout == "":
@@ -515,7 +516,7 @@ def main() -> None:
             # Compressing the app with its disk images (well over 1 GB) into the installer
             # takes several minutes with no output, which reads as a hang otherwise.
             status = f"[5/{TOTAL_STEPS}] Building packages - this can take several minutes"
-            package_generator = package.GeneratePackage()
+            package_generator = package.GeneratePackage(nightly=args.nightly_build)
             package_generator.generate()
 
             # AutoPkg-Assets.pkg is installed by the app itself during auto patching,

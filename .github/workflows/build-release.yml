@@ -51,6 +51,11 @@ jobs:
 
       # Release guard
       IGNORE_RELEASE_ARGS: ${{ github.event_name != 'release' && '--ignore-release' || '' }}
+
+      # Only release builds are uploaded to a release and get a published checksum. Every
+      # other build (push, manual run) is a nightly: its installer warns that it's an
+      # untested, unverified nightly build instead of reporting a checksum mismatch.
+      NIGHTLY_BUILD_ARGS: ${{ github.event_name != 'release' && '--nightly-build' || '' }}
     steps: &build-steps
       - name: Checkout BridgePatcher
         uses: actions/checkout@v4
@@ -250,6 +255,7 @@ jobs:
           --run-as-individual-steps
           --prepare-package
           ${{ env.IGNORE_RELEASE_ARGS }}
+          ${{ env.NIGHTLY_BUILD_ARGS }}
           --use-python-openssl
           --installer-signing-identity "$APPLICATION_SIGNING_IDENTITY"
           --notarization-apple-id "${{ env.NOTARIZATION_APPLE_ID }}" --notarization-team-id "${{ env.NOTARIZATION_TEAM_ID }}"
