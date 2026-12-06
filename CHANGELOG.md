@@ -1,4 +1,7 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000005.6 - 4.0.0 alpha 20.5.6
+This release fixes a bug where T2TahoeFixup may run on versions between macOS 11 Big Sur and macOS 15 Sequoia, where the kext may cause the AppleKeyStore to hang or even kernel panic on T2 Macs that support these versions natively.
+
 ## 4.0.0.2000005.5 - 4.0.0 alpha 20.5.5
 This release makes the in-app updater check that an update was really built by BridgePatcher before it offers or installs it. Why this was needed is explained at the end of this entry.
 
