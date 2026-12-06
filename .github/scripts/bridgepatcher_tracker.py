@@ -25,10 +25,6 @@ import os
 import re
 
 import lookalike_triage as triage
-from lookalike_triage import (  # noqa: F401 (MAINTAINERS is imported from here, see cleanup_old_issues.py)
-    COMMAND,
-    MAINTAINERS,
-)
 from typosquat_watch import paginate, post, request
 
 ORIGINAL = os.environ["ORIGINAL_REPO"]
