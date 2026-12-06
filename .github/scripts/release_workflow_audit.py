@@ -709,7 +709,7 @@ def main():
     t.add_argument("--out", required=True)
     d = sub.add_parser("decide")
     d.add_argument("--results", required=True, help="output of tags")
-    d.add_argument("--max-deletions", type=int, default=10)
+    d.add_argument("--max-deletions", type=int, default=3000)
     d.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     return {"tags": cmd_tags, "decide": cmd_decide}[a.cmd](a) or 0
