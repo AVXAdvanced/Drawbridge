@@ -150,7 +150,7 @@ jobs:
             "OpenCore Legacy Patcher" Golden Gate|
             "OpenCore Legacy Patcher" "Apple Silicon"|
             "OpenCore Legacy Patcher" M1
-          NEWS_MARKETS: "en-US es-ES es-MX de-DE fr-FR it-IT pt-BR bg-BG ru-RU ja-JP zh-CN zh-TW zh-HK zh-SG zh-MO zh-Hans zh-Hant lu-LU en-AU en-GB ro-RO hu-HU de-AT sl-SI sk-SK cs-CZ de-CH fr-CH it-CH rm-CH it-IT pt-PT fi-FI sv-SE sv-FI nb-NO nl-NL"
+          NEWS_MARKETS: "en-US es-ES es-MX de-DE fr-FR it-IT pt-BR bg-BG ru-RU ja-JP zh-CN zh-TW cn-CN zh-HK zh-SG zh-MO zh-Hans zh-Hant lu-LU en-AU en-GB ro-RO hu-HU de-AT sl-SI sk-SK cs-CZ de-CH fr-CH it-CH rm-CH it-IT pt-PT fi-FI su-SU sv-SE sv-FI nb-NO nl-NL at-AT au-AU ac-AC"
           # Always searched through their own (WordPress) search, even when no news feed lists them
           NEWS_SITES: "soydemac.com en.soydemac.com"
           # --- Websites of listed repositories ---
