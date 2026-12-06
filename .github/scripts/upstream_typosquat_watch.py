@@ -184,37 +184,53 @@ def built_from(full, rel, when):
     return list(dict.fromkeys(r for r in refs if r))
 
 
-def upstream_base(full, ref):
-    """The newest commit of upstream's default branch in a lookalike's history at ref, or None. Forks
-    share upstream's commits, so GitHub's compare finds it; for copies outside the fork network, the
-    lookalike's newest commits are looked up in upstream one by one."""
+@functools.cache
+def upstream_branches():
+    """Upstream's branches, its default branch first. Upstream develops some versions on a branch of its
+    own before they reach the default branch (macos-next, for example, said "3.0.0" too), so a fork's
+    history is compared with all of them, not only with the default branch."""
+    default = (get(f"/repos/{UPSTREAM}") or {}).get("default_branch") or "main"
+    names = [b.get("name") for b in paginate(f"/repos/{UPSTREAM}/branches?per_page=100") if b.get("name")]
+    return tuple(dict.fromkeys([default] + names))
+
+
+def upstream_bases(full, ref):
+    """Where a lookalike's history at ref meets upstream's: [(upstream branch, newest common commit)],
+    one entry for each upstream branch the history shares commits with (see upstream_branches()). Forks
+    share upstream's commits, so GitHub's compare finds them; for copies outside the fork network, the
+    lookalike's newest commits are looked up in upstream one by one ([] when none is found)."""
     sha = (get(f"/repos/{full}/commits/{urllib.parse.quote(ref, safe='')}") or {}).get("sha")
     if not sha:
-        return None
-    branch = (get(f"/repos/{UPSTREAM}") or {}).get("default_branch") or "main"
-    cmp = get(f"/repos/{UPSTREAM}/compare/{urllib.parse.quote(branch, safe='')}...{sha}")
-    if cmp:
-        return (cmp.get("merge_base_commit") or {}).get("sha")
+        return []
+    out = []
+    for branch in upstream_branches():
+        cmp = get(f"/repos/{UPSTREAM}/compare/{urllib.parse.quote(branch, safe='')}...{sha}")
+        base = ((cmp or {}).get("merge_base_commit") or {}).get("sha")
+        if base and base not in {b for _, b in out}:
+            out.append((branch, base))
+    if out:
+        return out
     for c in get(f"/repos/{full}/commits?sha={sha}&per_page=30") or []:
         if get(f"/repos/{UPSTREAM}/commits/{c['sha']}"):
-            return c["sha"]
-    return None
+            return [("", c["sha"])]
+    return []
 
 
 def upstream_development_version(full, rel, claim, when):
     """Does a lookalike's release only carry the version upstream's own code already had? Upstream sets
-    the next version in constants.py long before releasing it (main said "3.0.0" months before the first
-    3.0.0 release candidate), so a fork that builds upstream's code gets that version without claiming
-    anything. That's the case when the code the release was built from (built_from()) says the claimed
-    version and so does upstream's code where the lookalike's history meets upstream's. Returns that
-    upstream commit or ""."""
+    the next version in constants.py long before releasing it (main and macos-next said "3.0.0" months
+    before the first 3.0.0 release candidate), so a fork that builds upstream's code gets that version
+    without claiming anything. That's the case when the code the release was built from (built_from())
+    says the claimed version and so does upstream's code where the lookalike's history meets the history
+    of one of upstream's branches (upstream_bases()): the version comes from upstream's commits, not
+    from the version string alone. Returns (upstream branch, upstream commit), or ("", "")."""
     for ref in built_from(full, rel, when):
         if version_key(shipped_version(full, ref) or "") != claim:
             continue
-        base = upstream_base(full, ref)
-        if base and version_key(shipped_version(UPSTREAM, base) or "") == claim:
-            return base
-    return ""
+        for branch, base in upstream_bases(full, ref):
+            if version_key(shipped_version(UPSTREAM, base) or "") == claim:
+                return branch, base
+    return "", ""
 
 
 def unreleased_version(full, limit=5, honest_ok=False):
@@ -237,9 +253,10 @@ def unreleased_version(full, limit=5, honest_ok=False):
             continue
         if any(k[:3] == claim[:3] and k >= claim and d <= when for k, _, d in ours):
             continue  # a version of BridgePatcher's own (a copy of it, see typosquat_watch.py)
-        base = upstream_development_version(full, rel, claim, when)
+        branch, base = upstream_development_version(full, rel, claim, when)
         if base:
-            print(f"{full}: release {rel['tag_name']} carries the version of {UPSTREAM}@{base[:12]}, not judged")
+            where = f" ({branch})" if branch else ""
+            print(f"{full}: release {rel['tag_name']} carries the version of {UPSTREAM}@{base[:12]}{where}, not judged")
             continue
         before = [(k, t) for k, t, d in official if d <= when]
         latest = f"; the latest official version then was {max(before)[1]}" if before else ""
@@ -403,7 +420,7 @@ def scan_forks(known, found):
     experimental, unofficial or pre-release build (says_unofficial())."""
     forks, complete = malicious_forks.scan(
         UPSTREAM, fork_release_checks, WARNING_FIELDS, official=(ISSUE_REPO,), ok_hosts=README_OK_HOSTS,
-        skip={ISSUE_REPO.lower()}, prior=known.get, dry_run=DRY_RUN)
+        skip={ISSUE_REPO.lower()}, prior=known.get, dry_run=DRY_RUN, recheck=WARNING_FIELDS)
     out = {}
     for full, why in sorted(forks.items()):
         if full in found or full.split("/")[0].lower() in ALLOW_OWNERS or full.lower() in ALLOW_REPOS:
