@@ -10,7 +10,9 @@ who subscribe to the issue are notified.
 Maintainers (owner, members, collaborators) handle entries with a comment on the issue:
   /dismiss <name> <reason>   false positive or handled: hidden, and never listed again
   /undismiss <name>          list it again
-Closing the issue pauses the watches; reopening it resumes them.
+Closing the issue pauses the watches; reopening it resumes them. An issue that lists nothing right now is
+closed by the watches themselves and reopened when something is listed again (see
+lookalike_triage.write_tracker()); that doesn't pause them.
 
 On its first run the tracker imports the per-finding issues the watches used to open (open ones
 as entries, closed ones as dismissed, with the maintainer's closing comment as the reason).
@@ -190,7 +192,7 @@ class Tracker:
         self.source = source            # which watch is writing (shown in the new-entries comment)
         self.dry_run = dry_run
         self.issue = find_issue()
-        self.paused = bool(self.issue and self.issue["state"] == "closed")
+        self.paused = triage.paused(self.issue)
         self.state = load_state(self.issue["body"]) if self.issue else migrate_old_issues()
         self.ops = []                   # (section, key, info) recorded this run
         if self.issue:
@@ -330,10 +332,7 @@ class Tracker:
             # The lookalike issue is opened on the next run, when it can link to this one
             self.issue = self._open(LABEL, "Typosquats of this project", TITLE, body)
             return
-        if body != latest["body"] or latest.get("title") != TITLE:
-            status, _, _ = request("PATCH", f"/repos/{ORIGINAL}/issues/{latest['number']}", {"body": body, "title": TITLE})
-            if status >= 300:
-                raise SystemExit(f"Could not update the tracker issue (HTTP {status})")
+        triage.write_tracker(request, ORIGINAL, latest, body, TITLE, is_empty(state), self._pin)
         lookalike_body = render(state, latest["number"], lookalike=True)
         if not lookalikes:
             lookalikes = self._open(LOOKALIKE_LABEL, "Malicious forks and impersonations of this project",
@@ -341,14 +340,12 @@ class Tracker:
             body = render(state, lookalikes["number"])  # link to the new issue
             request("PATCH", f"/repos/{ORIGINAL}/issues/{latest['number']}", {"body": body})
             news[True] = []  # a new issue already shows everything
-        elif lookalikes["state"] == "closed":
+        elif triage.paused(lookalikes):
             print(f"::notice::The lookalike issue #{lookalikes['number']} is closed, so it isn't updated.")
             lookalikes, news[True] = None, []
-        elif lookalike_body != lookalikes["body"] or lookalikes.get("title") != LOOKALIKE_TITLE:
-            status, _, _ = request("PATCH", f"/repos/{ORIGINAL}/issues/{lookalikes['number']}",
-                                   {"body": lookalike_body, "title": LOOKALIKE_TITLE})
-            if status >= 300:
-                raise SystemExit(f"Could not update the lookalike issue (HTTP {status})")
+        else:
+            triage.write_tracker(request, ORIGINAL, lookalikes, lookalike_body, LOOKALIKE_TITLE,
+                                 is_empty(state, lookalike=True), self._pin)
         for issue, lines in ((latest, news[False]), (lookalikes, news[True])):
             if issue and lines:
                 post(f"/repos/{ORIGINAL}/issues/{issue['number']}/comments",
@@ -389,13 +386,25 @@ class Tracker:
             print("::notice::Couldn't pin the tracker issue; pin it by hand if you want it on top.")
 
 
-def render(state, other_issue=None, lookalike=False):
-    """The typosquatting issue (which also keeps the state), or with lookalike the lookalike issue
-    (see is_lookalike()). other_issue: the other one's number, to link to it."""
+def listed(state, lookalike=False):
+    """(repositories, websites, articles) the typosquatting issue lists, or with lookalike the lookalike
+    issue (see is_lookalike())."""
     mine = lambda section, e: is_lookalike(section, e) == lookalike
     repos = {k: e for k, e in state["repos"].items() if mine("repos", e)}
     sites = {k: e for k, e in state["sites"].items() if mine("sites", e)}
-    arts = {} if lookalike else state["articles"]
+    return repos, sites, {} if lookalike else state["articles"]
+
+
+def is_empty(state, lookalike=False):
+    """Does the issue list nothing right now (its dismissed or handled entries don't count)? Then the
+    watches close it until something is listed again (see lookalike_triage.write_tracker())."""
+    return not any(listed(state, lookalike))
+
+
+def render(state, other_issue=None, lookalike=False):
+    """The typosquatting issue (which also keeps the state), or with lookalike the lookalike issue
+    (see is_lookalike()). other_issue: the other one's number, to link to it."""
+    repos, sites, arts = listed(state, lookalike)
     gone = {k: d for k, d in state["dismissed"].items() if dismissed_lookalike(k, d) == lookalike}
     if lookalike:
         other = f"#{other_issue}" if other_issue else f"the issue labelled `{LABEL}`"
@@ -487,7 +496,8 @@ def render(state, other_issue=None, lookalike=False):
         f"Entries deleted or made private for {HANDLED_DAYS} day{'s' if HANDLED_DAYS != 1 else ''} move to "
         "*Dismissed or handled* (and are listed again if they come back online). "
         f"Entries no watch has seen for {FORGET_DAYS} days, or resolved for {RESOLVED_DAYS} days, "
-        "are removed. Closing this issue pauses the watches. Names are shown as code on purpose, so they "
+        "are removed. While nothing is listed, the watches close this issue and reopen it when something new is "
+        "found; closing it yourself pauses the watches. Names are shown as code on purpose, so they "
         "aren't clickable.</sub>",
         "",
     ]

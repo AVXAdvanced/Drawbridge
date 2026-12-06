@@ -5,7 +5,9 @@ repository up to date, so users know which ones to avoid.
 
 Nothing is posted anywhere except this repository: neither the upstream
 maintainers nor the owners of the listed sites or repositories are contacted.
-Closing the warning issue pauses the workflow; reopening it resumes it.
+Closing the warning issue pauses the workflow; reopening it resumes it. A warning issue that lists
+nothing right now is closed by the workflow itself and reopened when something is listed again (see
+lookalike_triage.write_tracker()); that doesn't pause it.
 Forks are listed for their name only when they use BridgePatcher's former name; otherwise only when
 they're malicious or deceptive: malware, a misleading README (malicious_forks.py) or a fake 404
 (scan_fork_sites()), or with a warning when a release calls itself an official version that wasn't
@@ -184,37 +186,53 @@ def built_from(full, rel, when):
     return list(dict.fromkeys(r for r in refs if r))
 
 
-def upstream_base(full, ref):
-    """The newest commit of upstream's default branch in a lookalike's history at ref, or None. Forks
-    share upstream's commits, so GitHub's compare finds it; for copies outside the fork network, the
-    lookalike's newest commits are looked up in upstream one by one."""
+@functools.cache
+def upstream_branches():
+    """Upstream's branches, its default branch first. Upstream develops some versions on a branch of its
+    own before they reach the default branch (macos-next, for example, said "3.0.0" too), so a fork's
+    history is compared with all of them, not only with the default branch."""
+    default = (get(f"/repos/{UPSTREAM}") or {}).get("default_branch") or "main"
+    names = [b.get("name") for b in paginate(f"/repos/{UPSTREAM}/branches?per_page=100") if b.get("name")]
+    return tuple(dict.fromkeys([default] + names))
+
+
+def upstream_bases(full, ref):
+    """Where a lookalike's history at ref meets upstream's: [(upstream branch, newest common commit)],
+    one entry for each upstream branch the history shares commits with (see upstream_branches()). Forks
+    share upstream's commits, so GitHub's compare finds them; for copies outside the fork network, the
+    lookalike's newest commits are looked up in upstream one by one ([] when none is found)."""
     sha = (get(f"/repos/{full}/commits/{urllib.parse.quote(ref, safe='')}") or {}).get("sha")
     if not sha:
-        return None
-    branch = (get(f"/repos/{UPSTREAM}") or {}).get("default_branch") or "main"
-    cmp = get(f"/repos/{UPSTREAM}/compare/{urllib.parse.quote(branch, safe='')}...{sha}")
-    if cmp:
-        return (cmp.get("merge_base_commit") or {}).get("sha")
+        return []
+    out = []
+    for branch in upstream_branches():
+        cmp = get(f"/repos/{UPSTREAM}/compare/{urllib.parse.quote(branch, safe='')}...{sha}")
+        base = ((cmp or {}).get("merge_base_commit") or {}).get("sha")
+        if base and base not in {b for _, b in out}:
+            out.append((branch, base))
+    if out:
+        return out
     for c in get(f"/repos/{full}/commits?sha={sha}&per_page=30") or []:
         if get(f"/repos/{UPSTREAM}/commits/{c['sha']}"):
-            return c["sha"]
-    return None
+            return [("", c["sha"])]
+    return []
 
 
 def upstream_development_version(full, rel, claim, when):
     """Does a lookalike's release only carry the version upstream's own code already had? Upstream sets
-    the next version in constants.py long before releasing it (main said "3.0.0" months before the first
-    3.0.0 release candidate), so a fork that builds upstream's code gets that version without claiming
-    anything. That's the case when the code the release was built from (built_from()) says the claimed
-    version and so does upstream's code where the lookalike's history meets upstream's. Returns that
-    upstream commit or ""."""
+    the next version in constants.py long before releasing it (main and macos-next said "3.0.0" months
+    before the first 3.0.0 release candidate), so a fork that builds upstream's code gets that version
+    without claiming anything. That's the case when the code the release was built from (built_from())
+    says the claimed version and so does upstream's code where the lookalike's history meets the history
+    of one of upstream's branches (upstream_bases()): the version comes from upstream's commits, not
+    from the version string alone. Returns (upstream branch, upstream commit), or ("", "")."""
     for ref in built_from(full, rel, when):
         if version_key(shipped_version(full, ref) or "") != claim:
             continue
-        base = upstream_base(full, ref)
-        if base and version_key(shipped_version(UPSTREAM, base) or "") == claim:
-            return base
-    return ""
+        for branch, base in upstream_bases(full, ref):
+            if version_key(shipped_version(UPSTREAM, base) or "") == claim:
+                return branch, base
+    return "", ""
 
 
 def unreleased_version(full, limit=5, honest_ok=False):
@@ -237,9 +255,10 @@ def unreleased_version(full, limit=5, honest_ok=False):
             continue
         if any(k[:3] == claim[:3] and k >= claim and d <= when for k, _, d in ours):
             continue  # a version of BridgePatcher's own (a copy of it, see typosquat_watch.py)
-        base = upstream_development_version(full, rel, claim, when)
+        branch, base = upstream_development_version(full, rel, claim, when)
         if base:
-            print(f"{full}: release {rel['tag_name']} carries the version of {UPSTREAM}@{base[:12]}, not judged")
+            where = f" ({branch})" if branch else ""
+            print(f"{full}: release {rel['tag_name']} carries the version of {UPSTREAM}@{base[:12]}{where}, not judged")
             continue
         before = [(k, t) for k, t, d in official if d <= when]
         latest = f"; the latest official version then was {max(before)[1]}" if before else ""
@@ -403,7 +422,7 @@ def scan_forks(known, found):
     experimental, unofficial or pre-release build (says_unofficial())."""
     forks, complete = malicious_forks.scan(
         UPSTREAM, fork_release_checks, WARNING_FIELDS, official=(ISSUE_REPO,), ok_hosts=README_OK_HOSTS,
-        skip={ISSUE_REPO.lower()}, prior=known.get, dry_run=DRY_RUN)
+        skip={ISSUE_REPO.lower()}, prior=known.get, dry_run=DRY_RUN, recheck=WARNING_FIELDS)
     out = {}
     for full, why in sorted(forks.items()):
         if full in found or full.split("/")[0].lower() in ALLOW_OWNERS or full.lower() in ALLOW_REPOS:
@@ -1191,6 +1210,21 @@ def listings(state, seen, forks):
     return sites, repos, gone_sites, gone_repos
 
 
+def listed_spam(state, seen):
+    """The spam repositories the typosquatting issue lists (taken down less than TAKEDOWN_DAYS ago included)."""
+    return {r: e for r, e in state["spam"].items() if r in seen["spam"] or taken_down(e)}
+
+
+def is_empty(state, seen, forks=False):
+    """Does the typosquatting issue, or with forks the lookalike forks issue, list nothing right now
+    (entries no longer imitating or reachable, and dismissed ones, don't count)? Then the workflow
+    closes it until something is listed again (see lookalike_triage.write_tracker())."""
+    sites, repos, _, _ = listings(state, seen, forks)
+    if forks:
+        return not (sites or repos)
+    return not (sites or repos or listed_spam(state, seen) or state.get("parked") or state.get("other"))
+
+
 def issue_link(number, label):
     return f"#{number}" if number else f"the issue labelled `{label}`"
 
@@ -1208,9 +1242,8 @@ def gone_section(gone_sites, gone_repos):
 def render(state, seen, forks_issue=None):
     """The typosquatting issue: everything found by its name (forks are in render_forks()). It also
     keeps the state of both issues."""
-    listed = lambda kind, k, e: k in seen[kind] or taken_down(e)
     sites, repos, gone_sites, gone_repos = listings(state, seen, forks=False)
-    spam = {r: e for r, e in state["spam"].items() if listed("spam", r, e)}
+    spam = listed_spam(state, seen)
     gone_repos.update({r: e for r, e in state["spam"].items() if r not in spam})
     other = state.get("other") or {}
     out = [
@@ -1486,7 +1519,7 @@ def pin(issue):
 def main():
     summary(f"## Lookalike scan for `{UPSTREAM}`, reported in `{ISSUE_REPO}`" + (" (dry run)" if DRY_RUN else ""))
     tracker = find_tracker()
-    if tracker and tracker["state"] == "closed":
+    if triage.paused(tracker):
         summary(f"The warning issue #{tracker['number']} is closed, so the scan is paused. Reopen it to resume.")
         return
     state = load_state(tracker["body"] if tracker else "")
@@ -1563,10 +1596,7 @@ def main():
         open_issue(LABEL, f"Typosquatting sites and repos imitating {PROJECT}", TITLE, body,
                    f"typosquatting sites and repositories imitating {PROJECT}")
         return
-    if body != tracker["body"] or tracker.get("title") != TITLE:
-        status, _, _ = request("PATCH", f"/repos/{ISSUE_REPO}/issues/{tracker['number']}", {"body": body, "title": TITLE})
-        if status >= 300:
-            raise SystemExit(f"Could not update the warning issue (HTTP {status})")
+    triage.write_tracker(request, ISSUE_REPO, tracker, body, TITLE, is_empty(state, seen), pin)
     if forks_issue is None:
         forks_issue = open_issue(FORK_LABEL, f"Malicious or misleading forks of {PROJECT}", FORK_TITLE, forks_body,
                                  f"malicious or misleading forks of {PROJECT}")
@@ -1574,14 +1604,12 @@ def main():
         body = render(state, seen, forks_issue["number"])
         request("PATCH", f"/repos/{ISSUE_REPO}/issues/{tracker['number']}", {"body": body})
         forks_issue = None  # a new issue already shows everything: no new-entries comment
-    elif forks_issue["state"] == "closed":
+    elif triage.paused(forks_issue):
         print(f"::notice::The lookalike forks issue #{forks_issue['number']} is closed, so it isn't updated.")
         forks_issue = None
-    elif forks_body != forks_issue["body"] or forks_issue.get("title") != FORK_TITLE:
-        status, _, _ = request("PATCH", f"/repos/{ISSUE_REPO}/issues/{forks_issue['number']}",
-                               {"body": forks_body, "title": FORK_TITLE})
-        if status >= 300:
-            raise SystemExit(f"Could not update the lookalike forks issue (HTTP {status})")
+    else:
+        triage.write_tracker(request, ISSUE_REPO, forks_issue, forks_body, FORK_TITLE,
+                             is_empty(state, seen, forks=True), pin)
 
     # Each issue gets a comment about its own new entries; owners are mentioned in the tables
     # (see mentioned()), not in these comments
@@ -1613,12 +1641,10 @@ def triage_only(state, tracker, forks_issue, by_label):
     seen = {kind: set(state.get("seen", {}).get(kind) or []) for kind in ("sites", "repos", "spam")}
     if not any(seen.values()):  # issue written before "seen" was kept: everything still listed counts
         seen = {kind: {k for k, e in state[kind].items() if not taken_down(e)} for kind in seen}
-    for issue, text, title in ((tracker, render(state, seen, (forks_issue or {}).get("number")), TITLE),
-                               (forks_issue, render_forks(state, seen, tracker["number"]), FORK_TITLE)):
-        if issue and issue["state"] != "closed" and text != issue["body"]:
-            status, _, _ = request("PATCH", f"/repos/{ISSUE_REPO}/issues/{issue['number']}", {"body": text, "title": title})
-            if status >= 300:
-                raise SystemExit(f"Could not update #{issue['number']} (HTTP {status})")
+    for issue, text, title, forks in ((tracker, render(state, seen, (forks_issue or {}).get("number")), TITLE, False),
+                                      (forks_issue, render_forks(state, seen, tracker["number"]), FORK_TITLE, True)):
+        if issue and not triage.paused(issue):
+            triage.write_tracker(request, ISSUE_REPO, issue, text, title, is_empty(state, seen, forks), pin)
     summary(f"Triage: issues regenerated; {sum(len(v) for v in by_label.values())} entries dismissed by labels.")
 
 

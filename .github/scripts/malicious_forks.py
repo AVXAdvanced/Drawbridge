@@ -157,7 +157,8 @@ def save_cache(root, cache):
     os.replace(tmp, cache_path(root))
 
 
-def scan(root, release_checks, check_fields, official=(), ok_hosts=(), skip=(), prior=None, dry_run=False):
+def scan(root, release_checks, check_fields, official=(), ok_hosts=(), skip=(), prior=None, dry_run=False,
+         recheck=()):
     """Check the forks of root (owner/name). Returns ({fork: reasons}, complete): reasons maps
     check_fields, "malware" and "misleading_readme" to a reason ("" when that check found nothing),
     for the forks with at least one reason, plus "parent" (the repository it was forked from) and
@@ -169,7 +170,10 @@ def scan(root, release_checks, check_fields, official=(), ok_hosts=(), skip=(), 
       official: the repositories whose links are fine in a README (besides the fork and root)
       ok_hosts: hosts whose links are fine in a README
       skip: lowercase full names left out together with their forks (another watch's business)
-      prior(full): a fork's entry in the issue, used when the cache has no record of it"""
+      prior(full): a fork's entry in the issue, used when the cache has no record of it
+      recheck: check_fields whose result is checked again on every run while it holds a reason, even
+        if the fork didn't change, so a result the check no longer gives (the check was fixed, or what
+        it compares with changed) doesn't stay in the cache"""
     forks, complete = walk(root, {s.lower() for s in skip})
     head = ((get(f"/repos/{root}/commits/HEAD") or {}).get("sha")) or ""
     cache = load_cache(root)
@@ -189,7 +193,8 @@ def scan(root, release_checks, check_fields, official=(), ok_hosts=(), skip=(), 
         # A check the record has no result for yet (a newly added one) counts as a change too
         has_releases = bool((node.get("releases") or {}).get("totalCount"))
         changed = (rec.get("head") != oid or rec.get("releases") != release_key(node)
-                   or (has_releases and any(k not in rec for k in check_fields)))
+                   or (has_releases and any(k not in rec for k in check_fields))
+                   or (has_releases and any(rec.get(k) for k in recheck)))
         if changed and checks > 0 and head:
             checks -= 1
             ahead = (node.get("pushedAt") or "") > (node.get("createdAt") or "") and own_commits(full, head, oid) is not False

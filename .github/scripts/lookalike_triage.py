@@ -14,6 +14,10 @@ upstream-typosquat-watch.yml applies them right away and regenerates the issues 
 
 Issue titles, bodies and comments are untrusted: they're only matched against names already listed.
 
+A tracker issue that lists nothing right now is closed by the watches, and reopened as soon as something
+is listed again (write_tracker()), so empty warning issues don't stay open. Closing one by hand still
+pauses the watches (paused()).
+
 Usage (triage job):
   lookalike_triage.py bridgepatcher   regenerate the BridgePatcher tracker issues
   lookalike_triage.py reply           answer the labelled dispute issue (GITHUB_EVENT_PATH) with what
@@ -34,6 +38,11 @@ NAME = re.compile(r"(?<![\w.@/-])((?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[\w.-]+)*|[a-z0-
                   re.IGNORECASE)
 # Where the trackers note what labels dismissed, for the reply (one JSON object per line)
 REPORT = os.environ.get("TRIAGE_REPORT", "")
+# Kept at the end of a tracker issue the watches closed themselves because it listed nothing: the time
+# it was closed, so closing it by hand later (which pauses the watches) isn't mistaken for it
+EMPTY_CLOSED = re.compile(r"\n*<!-- closed-while-empty:([0-9TZ:.+-]+) -->\s*$")
+EMPTY_COMMENT = ("Nothing is listed right now, so this issue is closed. It's reopened automatically as soon as "
+                 "something new is found; subscribers are notified then.")
 
 
 def norm(name):
@@ -81,6 +90,52 @@ def labelled(paginate, repo, tracker_labels):
             seen.add(issue["number"])
             out.append((issue, named_in(issue)))
     return out
+
+
+def closed_while_empty(issue):
+    """Was a tracker issue closed by the watches because it listed nothing (write_tracker()), and not
+    closed by hand since? A maintainer reopening and closing it again changes its closing time."""
+    m = EMPTY_CLOSED.search((issue or {}).get("body") or "")
+    return bool(issue) and issue.get("state") == "closed" and bool(m) and m.group(1) == issue.get("closed_at")
+
+
+def paused(issue):
+    """Closed by hand: the watches pause (an issue they closed themselves for being empty doesn't count)."""
+    return bool(issue) and issue.get("state") == "closed" and not closed_while_empty(issue)
+
+
+def write_tracker(request, repo, issue, body, title, empty, pin=None):
+    """Update a tracker issue that isn't paused(): closed while it lists nothing (empty), with a comment
+    saying why, and reopened (pinned again with pin(issue)) once it lists something. Returns "closed",
+    "reopened", "updated" or "" (nothing changed). Exits when GitHub refuses the update."""
+    path = f"/repos/{repo}/issues/{issue['number']}"
+    asleep = closed_while_empty(issue)
+
+    def patch(fields):
+        status, data, _ = request("PATCH", path, fields)
+        if status >= 300:
+            raise SystemExit(f"Could not update #{issue['number']} (HTTP {status})")
+        return data or {}
+
+    if empty and asleep:
+        body += EMPTY_CLOSED.search(issue["body"]).group(0)  # stays closed: keep its closing time
+    elif not empty and asleep:
+        patch({"body": body, "title": title, "state": "open"})
+        if pin:
+            pin(issue)
+        return "reopened"
+    elif empty:
+        request("POST", f"{path}/comments", {"body": EMPTY_COMMENT})
+        closed = patch({"body": body, "title": title, "state": "closed", "state_reason": "completed"})
+        if closed.get("closed_at"):
+            patch({"body": f"{body}\n\n<!-- closed-while-empty:{closed['closed_at']} -->\n"})
+        else:  # without its closing time it would count as closed by hand and pause the watches
+            print(f"::warning::#{issue['number']} was closed, but its closing time couldn't be read; reopen it.")
+        return "closed"
+    if body == issue.get("body") and title == issue.get("title"):
+        return ""
+    patch({"body": body, "title": title})
+    return "updated"
 
 
 def report(tracker, by_label):
