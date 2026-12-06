@@ -1,0 +1,214 @@
+name: Release workflow audit
+
+# Checks the workflows that publish releases (create, upload to or edit them) and REMOVES a
+# workflow from the default branch if it has violations. Details and safety rules:
+# .github/scripts/release_workflow_audit.py.
+#
+# A release workflow has a violation if:
+#   - its file or the scripts and composite actions it uses fail the release checks: License
+#     Guard, the branding check, the "high" malware techniques or ClamAV
+#   - it uses unsafe release practices: third-party actions not pinned to a commit SHA, downloads
+#     piped into a shell, attacker-controlled event fields expanded in scripts,
+#     pull_request_target, write-all permissions, uploading files to a release without the build
+#     gate, or uploading files it downloaded instead of building them
+#   - it published a release that the Release audit (release-audit.yml) deleted
+# A removed workflow comes back with `git revert` of its removal commit.
+#
+# Also checks every published release's tag: a release event runs the workflow files of the tag,
+# so a tag that isn't on the default branch and carries a release workflow version that was never
+# there is a violation, and that release is DELETED together with its tag (that can't be undone).
+#
+# The auditors themselves (release-audit.yml, this workflow, release-version-check.yml) are never
+# removed. If more than max_removals workflows or max_deletions releases would go in one run, none
+# do and an issue is opened instead. Every removal opens an issue (label
+# "release-workflow-removed").
+#
+# Setup: removing a workflow file needs a token that may change workflows, which GITHUB_TOKEN
+# can't. Store a fine-grained personal access token with Contents: Read and write and Workflows:
+# Read and write on this repository as the RELEASE_WORKFLOW_AUDIT_TOKEN secret. If the default
+# branch is protected, its owner has to be allowed to bypass the protection. Without the secret,
+# violations are reported in an issue but nothing is removed.
+#
+# Runs daily, after every Release audit run, when a release is published, when a workflow or
+# script changes on the default branch, and by hand (optionally as a dry run).
+
+on:
+  schedule:
+    - cron: "13 5 * * *"
+  workflow_run:
+    workflows: ["Release audit"]
+    types: [completed]
+  release:
+    types: [published]
+  push:
+    paths:
+      - ".github/workflows/**"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Only check this release's tag (leave empty for every release)"
+        required: false
+        type: string
+      dry_run:
+        description: "Only report, remove and delete nothing"
+        required: false
+        type: boolean
+        default: true
+      max_removals:
+        description: "Most workflows removed in one run (more = none are removed)"
+        required: false
+        type: string
+        default: "2"
+      max_deletions:
+        description: "Most releases deleted in one run (more = none are deleted)"
+        required: false
+        type: string
+        default: "10"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-workflow-audit
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: dortania/OpenCore-Legacy-Patcher
+
+jobs:
+  audit:
+    # Only pushes to the default branch: that's where removed workflows would be taken from.
+    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read   # the Release audit's results and the runs that published a release
+    outputs:
+      branch: ${{ steps.branch.outputs.branch }}
+    steps:
+      - name: Find the default branch
+        id: branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)" >> "$GITHUB_OUTPUT"
+
+      # Scripts, rules and the workflows checked all come from the default branch, never from a tag
+      # (on a release event this workflow file itself is the tag's, the scripts aren't).
+      - name: Checkout default branch (all history and tags)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.branch.outputs.branch }}
+          path: checker
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the checks' tools
+        run: |
+          python -m pip install --disable-pip-version-check "pyyaml==6.0.2" "pillow==11.3.0" "opencv-python-headless==4.11.0.86" "lzfse==0.4.2.post1"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          docker pull -q clamav/clamav:stable
+
+      # Shares License Guard's OCR cache, so only new or changed images are read again.
+      - name: Restore OCR cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/license-guard-art-cache.json
+          key: license-guard-art-${{ hashFiles('checker/.github/scripts/license_guard.py') }}-${{ github.run_id }}
+          restore-keys: |
+            license-guard-art-${{ hashFiles('checker/.github/scripts/license_guard.py') }}-
+
+      - name: List releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TAG" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq 'select(.draft == false) | .tag_name' > tags.txt
+          else
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft == false) | .tag_name' > tags.txt
+          fi
+          cat tags.txt
+
+      # The releases this Release audit run deleted (absent when it deleted none).
+      - name: Get the Release audit's deleted releases
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: release-audit-flagged
+          path: flagged
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Check the release workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ART_CACHE: ${{ runner.temp }}/license-guard-art-cache.json
+        run: python3 -I checker/.github/scripts/release_workflow_audit.py scan --repo checker --out workflows.json
+
+      - name: Check the release tags
+        run: python3 -I checker/.github/scripts/release_workflow_audit.py tags --repo checker --main HEAD --tags tags.txt --out tags.json
+
+      - name: Find the workflows that published deleted releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I checker/.github/scripts/release_workflow_audit.py publishers --repo checker \
+            --flagged flagged/flagged.json --out publishers.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-workflow-audit
+          path: |
+            workflows.json
+            tags.json
+            publishers.json
+
+  decide:
+    needs: audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # delete releases and tags
+      issues: write     # report removals
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.audit.outputs.branch }}
+          path: checker
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install PyYAML
+        run: python -m pip install --disable-pip-version-check "pyyaml==6.0.2"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-workflow-audit
+          path: results
+
+      - name: Remove workflows and delete releases with violations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_TOKEN: ${{ secrets.RELEASE_WORKFLOW_AUDIT_TOKEN }}
+          BRANCH: ${{ needs.audit.outputs.branch }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
+          MAX_REMOVALS: ${{ inputs.max_removals || '2' }}
+          MAX_DELETIONS: ${{ inputs.max_deletions || '10' }}
+        run: |
+          python3 -I checker/.github/scripts/release_workflow_audit.py decide --workflows results/workflows.json \
+            --tags results/tags.json --publishers results/publishers.json --branch "$BRANCH" \
+            --max-removals "$MAX_REMOVALS" --max-deletions "$MAX_DELETIONS" $DRY_RUN
