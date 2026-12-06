@@ -16,8 +16,6 @@ name: Release audit
 # tag check the default branch currently fails as well (the failure then isn't specific to
 # the release). If more than MAX_DELETIONS releases would go in one run, none are deleted
 # and an issue is opened instead. Every deletion opens an issue (label "release-removed").
-# The deleted releases are handed to the Release workflow audit (release-workflow-audit.yml),
-# which removes the workflows that published them.
 # The build gate's open-issue blockers (attribution-violation, needs-credit, ...) apply to
 # the repository as a whole, not to a release, so they don't delete releases.
 #
@@ -249,14 +247,4 @@ jobs:
           MAX_DELETIONS: ${{ inputs.max_deletions || '120' }}
         run: |
           python3 checker/.github/scripts/release_audit.py decide --control control.json --results results \
-            --max-deletions "$MAX_DELETIONS" --flagged-out flagged.json $DRY_RUN
-
-      # Release workflow audit (release-workflow-audit.yml) removes the workflows that published
-      # the releases deleted here.
-      - name: Upload the deleted releases
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-audit-flagged
-          path: flagged.json
-          if-no-files-found: ignore
+            --max-deletions "$MAX_DELETIONS" $DRY_RUN

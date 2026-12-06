@@ -1,78 +1,60 @@
 #!/usr/bin/env python3
 """
-Release workflow audit: checks the GitHub Actions workflows that publish releases, and removes
-a workflow that has violations.
+Release workflow audit: checks the GitHub Actions workflows that published each release, and
+deletes a release (with its git tag) whose workflows have violations. The workflow files on the
+default branch are never changed.
 
-A "release workflow" is a workflow whose steps, or the .github/scripts/ files and local composite
-actions those steps use, create, upload to or edit a release (gh release create/upload/edit,
-release actions, the releases REST API). The auditors (release-audit.yml, release-workflow-audit.yml,
-release-version-check.yml) only delete releases or turn them back into drafts, and are never
-audited or removed here.
+A "release workflow" is a workflow triggered by `release` whose steps, or the .github/scripts/
+files and local composite actions those steps use, create, upload to or edit a release (gh
+release create/upload/edit, release actions, the releases REST API). A release event runs the
+workflow files of the release's TAG, so these are read from the tag. The auditors
+(release-audit.yml, release-workflow-audit.yml, release-version-check.yml) only delete releases
+or turn them back into drafts and aren't checked.
 
 Used by .github/workflows/release-workflow-audit.yml in these steps:
 
-  scan        Checks every release workflow on the default branch:
-                unsafe_practices  third-party actions not pinned to a full commit SHA, downloads
-                                  piped into a shell, attacker-controlled event fields (issue or
-                                  PR titles, branch names, ...) expanded inside run: scripts,
-                                  pull_request_target triggers, write-all permissions, jobs that
-                                  upload files to a release without passing the build gate
-                                  (build-gate.yml), and jobs that upload files to a release that
-                                  they downloaded instead of building them
-                license_guard     License Guard's findings in the workflow's files
-                branding          Dortania's or the former name used for this project
-                malware_patterns  the "high" malware techniques over the workflow's files
-                clamav            ClamAV over the workflow's files
-              Checksum files (SHA256SUMS) generated from a release's own files don't count as
-              uploads for the last two unsafe practices.
-  tags        A release event runs the workflow files of the release's TAG, not the default
-              branch's. A tag whose commit is on the default branch passes. For any other
-              published release, every release workflow at its tag (and the
-              scripts and composite actions it uses) has to be a version that was on the default
-              branch at some point. One that never was is a violation, and the release is deleted
-              together with its tag, which removes that workflow version.
-  publishers  Reads the releases the Release audit (release-audit.yml) deleted and finds the
-              release workflows that published them: runs with event "release" on their tag, of
-              workflows that create releases or upload built files to them (not those that only
-              add checksums or edit release notes). Each of these workflows counts as a violation.
-  decide      Removes the workflows with violations from the default branch (one commit per
-              workflow, made by the Contents API with WORKFLOW_TOKEN, a token that may change
-              workflow files) and deletes the flagged releases and tags. Opens one issue per run
-              (label "release-workflow-removed").
+  tags    Per published release, on the release workflows at its tag:
+            unsafe_practices          third-party actions not pinned to a full commit SHA,
+                                      downloads piped into a shell, attacker-controlled event
+                                      fields (issue or PR titles, branch names, ...) expanded inside
+                                      scripts, pull_request_target triggers, write-all permissions,
+                                      jobs that upload files to a release without passing the build
+                                      gate (build-gate.yml), and jobs that upload files to a release
+                                      that they downloaded instead of building them. Checksum files
+                                      (SHA256SUMS) don't count as uploads for the last two.
+            changed_release_workflow  a tag whose commit isn't on the default branch, with a release
+                                      workflow, script or composite action in a version that was
+                                      never on the default branch
+          The same unsafe_practices check on the default branch gives the "control" result.
+          License Guard, the branding and malware checks and ClamAV already run on each tag's
+          whole tree (workflows included) in the Release audit (release-audit.yml).
+  decide  Deletes the releases with violations, together with their tags.
 
-Safety rules:
-  - Only definite findings count. A check that couldn't run is reported and removes nothing.
-  - ClamAV "Heuristics.*" and "PUA.*" detections are reported but don't count.
-  - A workflow is only removed if the file on the default branch is still the version that was
-    audited. If it changed since, the next run audits the new version.
-  - If more workflows than --max-removals, or more releases than --max-deletions, would go in one
-    run, none of them do and an issue asks a maintainer to look.
-  - A removed workflow comes back with `git revert` of its removal commit. A deleted release
-    doesn't come back.
+Safety rules, because a deleted release and tag can't be restored:
+  - Only a definite finding counts. A check that couldn't run is reported and deletes nothing.
+  - unsafe_practices on a tag only counts if the default branch passes it right now. Otherwise
+    the finding isn't specific to the release (most likely a new rule or a problem on the
+    default branch, which is reported) and no release is deleted for it.
+  - If more releases than --max-deletions would be deleted in one run, none are, and an issue
+    asks a maintainer to look.
 
-Each step writes JSON: {"<workflow path or tag>": {"<check>": {"status": "...", "details": [...]}}}.
+Each step writes JSON: {"<tag>": {"<check>": {"status": "pass|violation|error|skipped", "details": [...]}}}.
 """
 
 import argparse
-import json
 import os
 import re
 import shlex
-import shutil
 import sys
-import tempfile
 
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import branding_check
 import release_audit
 from release_audit import (
     ERROR,
     PASS,
-    SKIPPED,
     VIOLATION,
-    clamav,
     read_json,
     result,
     run,
@@ -82,12 +64,10 @@ from release_audit import (
 
 WORKFLOWS_DIR = ".github/workflows"
 # Auditors: they delete releases or turn them back into drafts, they don't publish them. Never
-# audit or remove them (an audit must not be able to switch itself off).
+# audit them (an audit must not be able to switch itself off).
 PROTECTED = (".github/workflows/release-audit.yml", ".github/workflows/release-workflow-audit.yml",
              ".github/workflows/release-version-check.yml")
 BUILD_GATE = re.compile(r"^\./\.github/workflows/build-gate\.ya?ml$")
-ISSUE_LABEL = "release-workflow-removed"
-BOT = {"name": "github-actions[bot]", "email": "41898282+github-actions[bot]@users.noreply.github.com"}
 
 # Writes to a release: create, upload, edit (not download or delete).
 RELEASE_WRITE_RE = re.compile(r"""
@@ -104,8 +84,6 @@ RELEASE_WRITE_RE = re.compile(r"""
 # Ways to upload files whose names can't be read from a command line: always count as files.
 OPAQUE_UPLOAD_RE = re.compile(r"\b(?:softprops/action-gh-release|ncipollo/release-action|actions/upload-release-asset"
                               r"|svenstaro/upload-release-action|uploadReleaseAsset)\b|\buploads\.github\.com\b")
-CREATE_RELEASE_RE = re.compile(r"\bgh\s+release\s+create\b|\bcreateRelease\b|\b(?:softprops/action-gh-release"
-                               r"|ncipollo/release-action|actions/create-release)\b")
 GH_RELEASE_RE = re.compile(r"\bgh\s+release\s+(create|upload)\b(.*)")
 # gh release create/upload options that take a value (the rest are switches).
 GH_VALUE_FLAGS = {"-R", "--repo", "-t", "--title", "-n", "--notes", "-F", "--notes-file", "--target",
@@ -264,15 +242,6 @@ def uploads_build_output(text):
     return files is None or any(not CHECKSUM_FILE_RE.search(f.split("#")[0]) for f in files)
 
 
-def publishes(wf):
-    """Creates releases or uploads built files to them (not only checksums or release notes)."""
-    for j in wf["jobs"].values():
-        text = "\n".join([j["text"], *j["helpers"].values()])
-        if CREATE_RELEASE_RE.search(text) or (RELEASE_WRITE_RE.search(text) and uploads_build_output(text)):
-            return True
-    return False
-
-
 def needs(job):
     n = job.get("needs") or []
     return [n] if isinstance(n, str) else list(n)
@@ -346,103 +315,6 @@ def check_unsafe(path, wf):
     return result(VIOLATION, sorted(set(found))) if found else result(PASS)
 
 
-# ---------- the release checks on the workflows' files ----------
-
-def by_file(paths, findings, file_of):
-    """Splits finding lines by the file they're about."""
-    out = {p: [] for p in paths}
-    for line in findings:
-        f = file_of(line)
-        if f in out:
-            out[f].append(line)
-    return out
-
-
-def content_checks(checker, files):
-    """{check: {file: result}} for the files (path -> text) of all release workflows."""
-    out, paths = {}, sorted(files)
-
-    # Branding: the same rules as License Guard and the Branding check.
-    out["branding"] = {}
-    for p in paths:
-        hits = [f"{p}:{n}: {branding_check.RULES[rule][0]}: {line.strip()[:160]}"
-                for rule, lines in branding_check.scan_text(files[p]).items() for n, line in lines] \
-            if branding_check.applies(p) else []
-        out["branding"][p] = result(VIOLATION, hits) if hits else result(PASS)
-
-    # License Guard's full audit of the default branch, findings kept per file.
-    upstream = os.environ.get("UPSTREAM_REPO", "")
-    if upstream:
-        res, violations = release_audit.license_guard_violations(checker, checker, upstream)
-    else:
-        res, violations = result(SKIPPED, ["UPSTREAM_REPO not set"]), []
-    out["license_guard"] = {}
-    for p in paths:
-        mine = [v for v in violations if v.get("path") == p]
-        out["license_guard"][p] = result(VIOLATION, release_audit.describe_violations(mine)) if mine else \
-            res if res["status"] in (ERROR, SKIPPED) else result(PASS)
-
-    # Malware techniques and ClamAV over copies of just these files (same relative paths, so the
-    # scanners recognise their own files).
-    work = tempfile.mkdtemp(prefix="release-workflows-")
-    try:
-        for p in paths:
-            dst = os.path.join(work, p)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(dst, "w", encoding="utf-8") as f:
-                f.write(files[p])
-        out["malware_patterns"] = malware_patterns(checker, work, paths)
-        res = clamav(work)
-        out["clamav"] = {p: res if res["status"] == ERROR else result(PASS) for p in paths}
-        if res["status"] in (VIOLATION, PASS):
-            hits = [d for d in res["details"] if not d.startswith(("(heuristic", "heuristic"))]
-            for p, lines in by_file(paths, hits, lambda d: d.split(": ", 1)[0]).items():
-                if lines:
-                    out["clamav"][p] = result(VIOLATION, lines)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    return out
-
-
-def malware_patterns(checker, work, paths):
-    script = os.path.join(checker, ".github/scripts/malware_tree_scan.js")
-    rules = os.path.join(checker, ".github/malware-rules.js")
-    if not os.path.isfile(rules):
-        rules = os.path.join(checker, ".github/workflows/malware-scan.yml")
-    if not os.path.isfile(script) or not os.path.isfile(rules):
-        return {p: result(SKIPPED, ["no malware scanner or rules on the default branch"]) for p in paths}
-    # The rules are run as code: always this checkout's copy, given as an absolute path.
-    rc, stdout, err = run(["node", script, work], env={"ALL_FILES": "1", "RULES_FILE": rules})
-    if rc == 0:
-        return {p: result(PASS) for p in paths}
-    findings = [l for l in release_audit.error_lines(stdout) if l.startswith("::error file=")]
-    if rc != 1 or not findings:
-        return {p: result(ERROR, [f"malware_tree_scan.js failed (exit {rc}): {tail(err or stdout, 500)}"])
-                for p in paths}
-    split = by_file(paths, findings, lambda l: re.match(r"::error file=([^,:]+)", l).group(1))
-    return {p: result(VIOLATION, lines) if lines else result(PASS) for p, lines in split.items()}
-
-
-def cmd_scan(a):
-    checker = os.path.abspath(a.repo)
-    tree = Tree(checker)
-    wfs = release_workflows(tree)
-    files = {p: t for wf in wfs.values() for p, t in wf["files"].items()}
-    content = content_checks(checker, files) if files else {}
-    out = {}
-    for path, wf in wfs.items():
-        checks = {"unsafe_practices": check_unsafe(path, wf)}
-        for name, per_file in content.items():
-            rs = [per_file[p] for p in wf["files"]]
-            bad = [d for r in rs if r["status"] == VIOLATION for d in r["details"]]
-            errs = [d for r in rs if r["status"] == ERROR for d in r["details"]]
-            checks[name] = result(VIOLATION, bad) if bad else result(ERROR, errs[:1]) if errs else \
-                result(SKIPPED, rs[0]["details"]) if rs and all(r["status"] == SKIPPED for r in rs) else result(PASS)
-        out[path] = {"blob": tree.blob(path), "files": sorted(wf["files"]), "checks": checks}
-    print_results(out)
-    write_json(a.out, out)
-
-
 # ---------- tags ----------
 
 def main_blobs(root, ref, paths):
@@ -461,7 +333,7 @@ def main_blobs(root, ref, paths):
     return known
 
 
-def check_tag(root, main_ref, tag):
+def check_changed(root, main_ref, tag):
     tree = Tree(root, f"refs/tags/{tag}")
     # A tag on the default branch's history ran exactly what the default branch had then.
     rc, _, err = run(["git", "-C", root, "merge-base", "--is-ancestor", f"refs/tags/{tag}^{{commit}}", main_ref])
@@ -483,230 +355,141 @@ def check_tag(root, main_ref, tag):
     return result(PASS)
 
 
+def check_unsafe_tree(tree):
+    """unsafe_practices over every release workflow of a tree."""
+    try:
+        wfs = release_workflows(tree, release_triggered=True)
+    except RuntimeError as exc:
+        return result(ERROR, [str(exc)])
+    if not wfs:
+        return result(PASS, ["no release workflow runs on this release"])
+    rs = [check_unsafe(path, wf) for path, wf in wfs.items()]
+    bad = [d for r in rs if r["status"] == VIOLATION for d in r["details"]]
+    errors = [d for r in rs if r["status"] == ERROR for d in r["details"]]
+    return result(VIOLATION, bad) if bad else result(ERROR, errors) if errors else result(PASS)
+
+
 def cmd_tags(a):
     root = os.path.abspath(a.repo)
     tags = [t for t in release_audit.read_text(a.tags).splitlines() if t.strip()]
-    out = {t: {"changed_release_workflow": check_tag(root, a.main, t)} for t in tags}
+    out = {"(control)": {"unsafe_practices": check_unsafe_tree(Tree(root, a.main))}}
+    for t in tags:
+        out[t] = {"unsafe_practices": check_unsafe_tree(Tree(root, f"refs/tags/{t}")),
+                  "changed_release_workflow": check_changed(root, a.main, t)}
     print_results(out)
     write_json(a.out, out)
 
 
-# ---------- publishers ----------
-
-def cmd_publishers(a):
-    """The release workflows that ran for the releases the Release audit deleted."""
-    out = {}
-    if not a.flagged or not os.path.exists(a.flagged):
-        print("No releases deleted by the Release audit to look at.")
-        write_json(a.out, {"dry_run": False, "workflows": out})
-        return
-    flagged = read_json(a.flagged)
-    repo = os.environ["GITHUB_REPOSITORY"]
-    release_wfs = {p for p, wf in release_workflows(Tree(os.path.abspath(a.repo))).items() if publishes(wf)}
-    for tag, reasons in flagged.get("releases", {}).items():
-        rc, stdout, err = run(["gh", "api", "--paginate", f"repos/{repo}/actions/runs?event=release&branch={tag}&per_page=100",
-                               "--jq", ".workflow_runs[] | {path, html_url}"], timeout=300)
-        if rc != 0:
-            raise RuntimeError(f"couldn't list the workflow runs of {tag}: {tail(err, 300)}")
-        for r in gh_lines(stdout):
-            path = r["path"].split("@")[0]
-            if path in release_wfs and not any(i["tag"] == tag for i in out.get(path, [])):
-                out.setdefault(path, []).append({"tag": tag, "run": r["html_url"], "reasons": reasons,
-                                                 "audit": flagged.get("run", "")})
-    write_json(a.out, {"dry_run": flagged.get("dry_run", False), "workflows": out})
-    for path, items in out.items():
-        print(f"{path}: published " + ", ".join(i.get("tag", "?") for i in items))
-
-
-def gh_lines(text):
-    """gh --jq prints one JSON object per line."""
-    return [json.loads(l) for l in text.splitlines() if l.strip()]
-
-
-# ---------- decide ----------
-
 def print_results(out):
-    for name, data in out.items():
-        checks = data.get("checks", data)
+    for name, checks in out.items():
         print(name)
         for k, v in checks.items():
             print(f"  {k}: {v['status']}" + "".join(f"\n    {d}" for d in v["details"]))
 
 
+# ---------- decide ----------
+
 def bullet(details):
-    lines = []
-    for d in details:
-        indent = "    " if d.startswith(release_audit.DETAIL_INDENT) else "  "
-        lines.append(f"{indent}- `{d.strip().replace('`', chr(39))}`")
-    return lines
-
-
-def remove_workflow(repo, branch, path, blob, token, message):
-    """Deletes path on branch with the Contents API, if it's still the audited version."""
-    env = {"GH_TOKEN": token}
-    current = release_audit.gh_api(f"repos/{repo}/contents/{path}?ref={branch}", "--jq", ".sha", env=env)
-    current = str(current).strip()
-    if current != blob:
-        return f"changed since the audit (now {current[:12]}), left for the next run"
-    release_audit.gh_api("-X", "DELETE", f"repos/{repo}/contents/{path}", env=env, input_json={
-        "message": message, "sha": blob, "branch": branch, "committer": BOT, "author": BOT})
-    return None
+    return [f"  - `{d.strip().replace('`', chr(39))}`" for d in details]
 
 
 def cmd_decide(a):
     repo = os.environ["GITHUB_REPOSITORY"]
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     run_url = f"{server}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
-    token = os.environ.get("WORKFLOW_TOKEN", "")
-    scan = read_json(a.workflows) if os.path.exists(a.workflows) else {}
-    tags = read_json(a.tags) if a.tags and os.path.exists(a.tags) else {}
-    pubs = read_json(a.publishers) if a.publishers and os.path.exists(a.publishers) else {"workflows": {}}
+    data = read_json(a.results)
+    control = data.pop("(control)", {}).get("unsafe_practices", result(ERROR, ["no control result"]))
+    trusted = {"changed_release_workflow"} | ({"unsafe_practices"} if control["status"] == PASS else set())
 
-    # Workflows to remove: own findings, plus having published a release the Release audit deleted.
-    remove, errors = {}, {}
-    for path, data in scan.items():
-        if path in PROTECTED:
-            continue
-        for c, r in data["checks"].items():
-            if r["status"] == VIOLATION:
-                remove.setdefault(path, {})[c] = r["details"]
-            elif r["status"] == ERROR:
-                errors.setdefault(path, {})[c] = r["details"]
-    pub_dry = pubs.get("dry_run", False)
-    for path, items in pubs.get("workflows", {}).items():
-        if path in PROTECTED or path not in scan:
-            continue
-        details = []
-        for i in items:
-            details.append(f"published release {i['tag']} ({i['run']}), deleted by the Release audit ({i['audit']})")
-            details += [release_audit.DETAIL_INDENT + r.strip().lstrip("- ").strip("`*") for r in i.get("reasons", [])]
-        if pub_dry and not a.dry_run:
-            print(f"::notice::{path} published releases the Release audit flagged in a dry run; not removed")
-            continue
-        remove.setdefault(path, {})["published_deleted_release"] = details
-    bad_tags = {t: d["changed_release_workflow"]["details"] for t, d in tags.items()
-                if d["changed_release_workflow"]["status"] == VIOLATION}
-    tag_errors = {t: d["changed_release_workflow"]["details"] for t, d in tags.items()
-                  if d["changed_release_workflow"]["status"] == ERROR}
+    summary = ["## Release workflow audit", ""]
+    if control["status"] != PASS:
+        summary += [(f"The default branch's release workflows currently fail or couldn't run `unsafe_practices` "
+                     f"({control['status']}), so no release is deleted for it. Fix the default branch first:"),
+                    *bullet(control["details"]), ""]
+        if control["status"] == VIOLATION:
+            print("::error::The default branch's release workflows have unsafe practices: see the summary")
+    to_delete, errors = {}, {}
+    summary += ["| Release | Result |", "| --- | --- |"]
+    for tag, checks in data.items():
+        bad = {c: r for c, r in checks.items() if r["status"] == VIOLATION and c in trusted}
+        failed = {c: r for c, r in checks.items() if r["status"] == ERROR}
+        if bad:
+            to_delete[tag] = bad
+        if failed:
+            errors[tag] = failed
+        summary.append(f"| `{tag}` | " + ("❌ violation: " + ", ".join(bad) if bad else
+                                         "⚠️ couldn't check: " + ", ".join(failed) if failed else "✅ clean") + " |")
+    summary.append("")
 
-    summary = ["## Release workflow audit", "", "| Workflow | Result |", "| --- | --- |"]
-    for path in scan:
-        summary.append(f"| `{path}` | " + ("❌ violation: " + ", ".join(remove[path]) if path in remove else
-                                          "⚠️ couldn't check: " + ", ".join(errors[path]) if path in errors else
-                                          "✅ clean") + " |")
-    summary += ["", f"Releases checked for changed release workflows: {len(tags)}, flagged: {len(bad_tags)}", ""]
+    def reasons(bad):
+        return [line for c, r in bad.items() for line in (f"- **{c}**", *bullet(r["details"]))]
 
-    held, removed, failed, deleted = [], [], [], []
-    if len(remove) > a.max_removals:
-        held.append(f"{len(remove)} workflows would be removed in one run, more than the limit of {a.max_removals}")
-    if len(bad_tags) > a.max_deletions:
-        held.append(f"{len(bad_tags)} releases would be deleted in one run, more than the limit of {a.max_deletions}")
-    if held:
-        msg = "; ".join(held) + ". Nothing was removed or deleted: this many at once is more likely a false positive."
+    hold = len(to_delete) > a.max_deletions
+    deleted, failed_deletes = [], []
+    if to_delete and hold:
+        msg = (f"{len(to_delete)} releases would be deleted in one run, more than the limit of {a.max_deletions}. "
+               "Nothing was deleted: this many at once is more likely a false positive than real violations.")
         print(f"::error::{msg}")
         summary += [f"> [!WARNING]\n> {msg}", ""]
-    elif a.dry_run:
-        for path in remove:
-            print(f"[dry run] would remove {path}")
-        for tag in bad_tags:
+    for tag in [] if hold else to_delete:
+        if a.dry_run:
             print(f"[dry run] would delete release and tag {tag}")
-    else:
-        branch = a.branch
-        for path in remove:
-            if not token:
-                failed.append((path, "WORKFLOW_TOKEN isn't set, so the workflow can't be removed"))
-                continue
-            message = (f"Remove {os.path.basename(path)}: release workflow audit found violations\n\n"
-                       f"Removed automatically by the release workflow audit: {run_url}\n"
-                       f"Restore with `git revert` of this commit once the violations are fixed.")
-            try:
-                why = remove_workflow(repo, branch, path, scan[path]["blob"], token, message)
-            except RuntimeError as exc:
-                why = str(exc)
-            if why:
-                print(f"::error::Couldn't remove {path}: {why}")
-                failed.append((path, why))
-            else:
-                print(f"Removed {path}")
-                removed.append(path)
-        for tag in bad_tags:
-            rc, _, err = run(["gh", "release", "delete", tag, "--repo", repo, "--cleanup-tag", "--yes"], timeout=120)
-            if rc == 0:
-                print(f"Deleted release and tag {tag}")
-                deleted.append(tag)
-            else:
-                print(f"::error::Couldn't delete {tag}: {tail(err, 300)}")
-                failed.append((tag, tail(err, 300)))
+            continue
+        rc, _, err = run(["gh", "release", "delete", tag, "--repo", repo, "--cleanup-tag", "--yes"], timeout=120)
+        if rc == 0:
+            print(f"Deleted release and tag {tag}")
+            deleted.append(tag)
+        else:
+            print(f"::error::Couldn't delete {tag}: {tail(err, 300)}")
+            failed_deletes.append((tag, tail(err, 300)))
 
     body = []
-    for path, checks in remove.items():
-        state = "removed" if path in removed else "dry run" if a.dry_run and not held else "not removed"
-        body.append(f"### `{path}` ({state})")
-        for c, details in checks.items():
-            body += [f"- **{c}**", *bullet(details)]
-        body.append("")
-    for tag, details in bad_tags.items():
-        state = "deleted" if tag in deleted else "dry run" if a.dry_run and not held else "not deleted"
-        body += [f"### Release `{tag}` ({state})", "- **changed_release_workflow**", *bullet(details), ""]
-    for what, why in failed:
-        body += [f"- Couldn't remove/delete `{what}`: {why}"]
+    for tag, bad in to_delete.items():
+        state = "deleted" if tag in deleted else "dry run" if a.dry_run and not hold else "not deleted"
+        body += [f"### `{tag}` ({state})", *reasons(bad), ""]
+    for tag, err in failed_deletes:
+        body.append(f"- Couldn't delete `{tag}`: {err}")
     summary += body
-    for path, checks in errors.items():
-        summary += [f"### `{path}`: checks that couldn't run (nothing removed for them)"]
-        for c, details in checks.items():
-            summary += [f"- **{c}**", *bullet(details)]
-    for tag, details in tag_errors.items():
-        summary += [f"### `{tag}`: couldn't check (nothing deleted)", *bullet(details)]
+    for tag, failed in errors.items():
+        summary += [f"### `{tag}`: checks that couldn't run (nothing deleted for them)", *reasons(failed), ""]
 
     if body and not a.dry_run:
-        if held:
-            intro = ("; ".join(held) + ". Nothing was removed or deleted. If these are real violations, run the "
-                     "**Release workflow audit** by hand with higher limits; otherwise fix the check on the default "
-                     "branch.")
+        if hold:
+            intro = (f"{len(to_delete)} releases were flagged, more than the limit of {a.max_deletions}, so none was "
+                     "deleted. If these are real violations, run the **Release workflow audit** by hand with a "
+                     "higher `max_deletions`; otherwise fix the check on the default branch.")
+            title = f"Release workflow audit: {len(to_delete)} releases flagged, none deleted"
         else:
-            intro = ("The release workflow audit found violations in these release workflows or releases. Removed "
-                     "workflows come back with `git revert` of their removal commit once the violations are fixed. "
-                     "Deleted releases can't be restored: publish a new release.")
-        title = ("Release workflow audit: " + ("flagged, nothing removed" if held else
-                 "removed " + ", ".join(os.path.basename(p) for p in removed + deleted) if removed or deleted else
-                 "couldn't remove " + ", ".join(w for w, _ in failed)))
-        release_audit.open_issue(repo, title, "\n".join([intro, "", f"Audit run: {run_url}", "", *body]),
-                                 label=ISSUE_LABEL,
-                                 label_description="A release workflow was removed by the release workflow audit")
+            intro = ("The workflows that published these releases (the versions at their tags, which are the ones a "
+                     "release runs) have violations, so the releases were deleted together with their git tags. "
+                     "The workflow files themselves weren't changed. A deleted release can't be restored: fix the "
+                     "workflow and publish a new release.")
+            title = ("Release workflow audit: deleted " + ", ".join(deleted) if deleted else
+                     "Release workflow audit: couldn't delete " + ", ".join(t for t, _ in failed_deletes))
+        release_audit.open_issue(repo, title, "\n".join([intro, "", f"Audit run: {run_url}", "", *body]))
 
     text = "\n".join(summary)
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(text + "\n")
-    return 1 if held or failed else 0
+    return 1 if hold or failed_deletes else 0
 
 
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("scan")
-    s.add_argument("--repo", required=True, help="checkout of the default branch")
-    s.add_argument("--out", required=True)
     t = sub.add_parser("tags")
     t.add_argument("--repo", required=True, help="checkout of the default branch with all history and tags")
     t.add_argument("--main", required=True, help="the default branch's ref in that checkout")
     t.add_argument("--tags", required=True, help="file with one release tag per line")
     t.add_argument("--out", required=True)
-    p = sub.add_parser("publishers")
-    p.add_argument("--repo", required=True, help="checkout of the default branch")
-    p.add_argument("--flagged", help="flagged.json from the Release audit")
-    p.add_argument("--out", required=True)
     d = sub.add_parser("decide")
-    d.add_argument("--workflows", required=True, help="output of scan")
-    d.add_argument("--tags", help="output of tags")
-    d.add_argument("--publishers", help="output of publishers")
-    d.add_argument("--branch", required=True, help="the default branch")
-    d.add_argument("--max-removals", type=int, default=2)
+    d.add_argument("--results", required=True, help="output of tags")
     d.add_argument("--max-deletions", type=int, default=10)
     d.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    return {"scan": cmd_scan, "tags": cmd_tags, "publishers": cmd_publishers, "decide": cmd_decide}[a.cmd](a) or 0
+    return {"tags": cmd_tags, "decide": cmd_decide}[a.cmd](a) or 0
 
 
 if __name__ == "__main__":

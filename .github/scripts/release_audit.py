@@ -100,20 +100,18 @@ def copy_from_checker(checker, target, rel):
     return False
 
 
-def license_guard_violations(checker, target, upstream):
-    """Runs License Guard's full audit of target. Returns (result, violations): violations is the
-    list from its BLAME_LIST ({"key", "path", "title", "details", ...}) when the audit ran."""
+def check_license_guard(checker, target, upstream):
     script = os.path.join(checker, ".github/scripts/license_guard.py")
     if not os.path.isfile(script):
-        return result(SKIPPED, ["no license_guard.py on the default branch"]), []
+        return result(SKIPPED, ["no license_guard.py on the default branch"])
     rc, branch, err = run(["gh", "api", f"repos/{upstream}", "--jq", ".default_branch"])
     branch = branch.strip()
     if rc != 0 or not branch:
-        return result(ERROR, [f"couldn't look up {upstream}: {tail(err, 300)}"]), []
+        return result(ERROR, [f"couldn't look up {upstream}: {tail(err, 300)}"])
     rc, _, err = run(["git", "-C", target, "fetch", "--quiet", "--no-tags", f"https://github.com/{upstream}.git",
                       f"+refs/heads/{branch}:refs/remotes/upstream/{branch}"])
     if rc != 0:
-        return result(ERROR, [f"couldn't fetch {upstream}: {tail(err, 300)}"]), []
+        return result(ERROR, [f"couldn't fetch {upstream}: {tail(err, 300)}"])
     up = f"upstream/{branch}"
     rc, _, _ = run(["git", "-C", target, "merge-base", up, "HEAD"])
     rng = f"{up}...HEAD" if rc == 0 else f"{up}..HEAD"
@@ -130,31 +128,19 @@ def license_guard_violations(checker, target, upstream):
         outputs = dict(l.split("=", 1) for l in read_text(out).splitlines() if "=" in l) \
             if os.path.exists(out) else {}
         if rc != 0 or "violations" not in outputs:
-            return result(ERROR, [f"License Guard couldn't audit this tag (exit {rc}): {tail(err or stdout, 500)}"]), []
+            return result(ERROR, [f"License Guard couldn't audit this tag (exit {rc}): {tail(err or stdout, 500)}"])
         if outputs["violations"] == "0":
-            return result(PASS), []
-        violations = read_json(found) if os.path.exists(found) else []
-        return result(VIOLATION, [f"{outputs['violations']} license/attribution violation(s)"]), violations
-
-
-def describe_violations(violations):
-    """Names each License Guard violation (what, where, the offending lines and how to fix it), so
-    an issue says what is wrong instead of only "1 violation"."""
-    details = []
-    for v in violations:
-        lines = [d.strip() for d in v["details"] if d.strip()]
-        details.append(v["key"])
-        details += [DETAIL_INDENT + d for d in lines[:MAX_LINES_PER_VIOLATION]]
-        if len(lines) > MAX_LINES_PER_VIOLATION:
-            details.append(DETAIL_INDENT + "…")
-    return details
-
-
-def check_license_guard(checker, target, upstream):
-    res, violations = license_guard_violations(checker, target, upstream)
-    if res["status"] != VIOLATION:
-        return res
-    return result(VIOLATION, res["details"] + describe_violations(violations))
+            return result(PASS)
+        # Name each violation (what, where, the offending lines and how to fix it), so the issue
+        # that reports a deleted release says what is wrong instead of only "1 violation".
+        details = [f"{outputs['violations']} license/attribution violation(s)"]
+        for v in (read_json(found) if os.path.exists(found) else []):
+            lines = [d.strip() for d in v["details"] if d.strip()]
+            details.append(v["key"])
+            details += [DETAIL_INDENT + d for d in lines[:MAX_LINES_PER_VIOLATION]]
+            if len(lines) > MAX_LINES_PER_VIOLATION:
+                details.append(DETAIL_INDENT + "…")
+        return result(VIOLATION, details)
 
 
 def check_script(checker, target, name):
@@ -258,30 +244,29 @@ def write_json(path, data):
         json.dump(data, f, indent=2)
 
 
-def gh_api(*args, input_json=None, env=None):
-    rc, stdout, err = run(["gh", "api", *args], env=env, timeout=120) if input_json is None else \
-        _gh_api_input(args, input_json, env)
+def gh_api(*args, input_json=None):
+    rc, stdout, err = run(["gh", "api", *args], timeout=120) if input_json is None else \
+        _gh_api_input(args, input_json)
     if rc != 0:
         raise RuntimeError(f"gh api {args[0] if args else ''} failed: {tail(err, 300)}")
     return json.loads(stdout) if stdout.strip() else None
 
 
-def _gh_api_input(args, input_json, env=None):
+def _gh_api_input(args, input_json):
     res = subprocess.run(["gh", "api", *args, "--input", "-"], input=json.dumps(input_json),
-                         env={**os.environ, **(env or {})}, capture_output=True, text=True, check=False)
+                         capture_output=True, text=True, check=False)
     return res.returncode, res.stdout, res.stderr
 
 
-def open_issue(repo, title, body, label=ISSUE_LABEL, label_description="A release was deleted by the release audit"):
+def open_issue(repo, title, body):
     try:
         gh_api("-X", "POST", f"repos/{repo}/labels", input_json={
-            "name": label, "color": "b60205", "description": label_description})
+            "name": ISSUE_LABEL, "color": "b60205", "description": "A release was deleted by the release audit"})
     except RuntimeError:
         pass  # already exists
     issue = gh_api("-X", "POST", f"repos/{repo}/issues",
-                   input_json={"title": title, "body": body[:60000], "labels": [label]})
+                   input_json={"title": title, "body": body[:60000], "labels": [ISSUE_LABEL]})
     print(f"Opened issue #{issue['number']}: {issue['html_url']}")
-    return issue
 
 
 def cmd_decide(a):
@@ -368,12 +353,6 @@ def cmd_decide(a):
                 "Release audit: couldn't delete " + ", ".join(t for t, _ in failed_deletes)
             open_issue(repo, title, "\n".join(body))
 
-    if a.flagged_out:
-        # Read by release-workflow-audit.yml, which removes the workflows that published these releases.
-        removed = [] if hold else list(to_delete) if a.dry_run else deleted
-        write_json(a.flagged_out, {"dry_run": a.dry_run, "held": hold, "run": run_url,
-                                   "releases": {tag: reasons(to_delete[tag]) for tag in removed}})
-
     for tag, bad in to_delete.items():
         summary += [f"### `{tag}`" + (" (deleted)" if tag in deleted else " (dry run)" if a.dry_run and not hold
                                       else " (not deleted)"), *reasons(bad), ""]
@@ -404,7 +383,6 @@ def main():
     d.add_argument("--results", required=True, help="folder of {tag, tree, assets} JSON files")
     d.add_argument("--max-deletions", type=int, default=120)
     d.add_argument("--dry-run", action="store_true")
-    d.add_argument("--flagged-out", help="write the deleted releases (or, in a dry run, those that would be) here")
     a = ap.parse_args()
     return {"tree": cmd_tree, "assets": cmd_assets, "decide": cmd_decide}[a.cmd](a) or 0
 
