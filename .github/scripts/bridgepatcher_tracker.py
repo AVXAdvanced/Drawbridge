@@ -24,7 +24,6 @@ import json
 import os
 import re
 
-import lookalike_triage as triage
 from typosquat_watch import paginate, post, request
 
 ORIGINAL = os.environ["ORIGINAL_REPO"]
