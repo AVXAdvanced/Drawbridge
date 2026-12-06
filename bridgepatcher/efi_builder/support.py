@@ -174,6 +174,19 @@ class BuildSupport:
             raise ValueError(f"{kext_name} version mismatch: expected {expected}, got {found or 'unknown'}")
         logging.info(f"- Verified {kext_name} {found} ({zip_path.name})")
 
+        # T2TahoeFixup 1.0.26 hooks image4_trust_evaluate with an incompatible prototype
+        # and writes to ctx+0x8/ctx+0x10 even when -t2noimg4fix is set. With boot.efi
+        # redirected to x86legacyap for ARV, skip its AppleImage4 hooks.
+        if found == "1.0.26":
+            img4_patch = self.get_item_by_kv(
+                self.config["Kernel"]["Patch"],
+                "Comment",
+                "Disable broken AppleImage4 hooks in T2TahoeFixup 1.0.26",
+            )
+            if img4_patch:
+                logging.info("- Disabling broken AppleImage4 hooks in T2TahoeFixup 1.0.26")
+                img4_patch["Enabled"] = True
+
 
     @staticmethod
     def _sha256_of(path: Path) -> str:
