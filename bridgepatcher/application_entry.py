@@ -221,13 +221,6 @@ class BridgePatcher:
         # alone matches the whole path, e.g. ~/python-projects/.../dist/).
         if not getattr(sys, "frozen", False) and "python" in launcher_binary:
             # We're running from source.
-            # BUGFIX: __file__ here is this module's own path (application_entry.py),
-            # which never contains "main.py", so the replace() below never fired -
-            # launcher_script silently ended up pointing at application_entry.py
-            # itself (a module with no __main__ guard, so re-executing it does
-            # nothing). Resolve the real from-source entry point deterministically
-            # instead of relying on a substring match against a path that can't
-            # contain it.
             launcher_script = str(Path(__file__).resolve().parent.parent / "BridgePatcher-GUI.command")
         self.constants.launcher_binary = launcher_binary
         self.constants.launcher_script = launcher_script
