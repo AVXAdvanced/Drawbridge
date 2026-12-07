@@ -163,8 +163,6 @@ reword them freely.
     * work on root patching: fix Legacy Audio AppleALC detection and Tahoe Modern Audio conflict
     * work on bug fixes and improvements to the patcher
     * work on the OpenCore EFI builder and config: fix T2 PlatformInfo defaults and CustomSMBIOSGuid sync; fix ARV root mount panic (81) on dropped T2 Macs booting Tahoe; work around broken AppleImage4 hooks in T2TahoeFixup 1.0.26
-* [albert](https://github.com/albert)
-    * work on CI workflows and repository automation
 <!-- credit-autofix: new contributors are added above this line -->
 
 ### Dortania's OpenCore Legacy Patcher
