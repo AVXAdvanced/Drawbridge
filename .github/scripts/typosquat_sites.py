@@ -562,11 +562,13 @@ def inspect_watched(host, path, mark, repo=None, need_marker=False, report_down=
     }
 
 
-def copycat_repos(original):
+def copycat_repos(original, our_owners=()):
     """Repositories (other than ours and allowlisted ones) that may present themselves as
     this project: REPO_QUERIES search results, and the forks of this repository (forks of forks too,
-    marked in_network)."""
-    our_owner = original.split("/")[0].lower()
+    marked in_network). our_owners are accounts whose repositories are this project's own: besides
+    this repository's owner, in a fork the owners of its parent and of the original repository,
+    so a fork's watch doesn't report the official project (e.g. its bridgepatcher.github.io website)."""
+    owners = {original.split("/")[0].lower()} | {o.lower() for o in our_owners if o}
     repos = {}
     for q in REPO_QUERIES:
         _, data, _ = request("GET", f"/search/repositories?q={urllib.parse.quote(q)}&per_page=100")
@@ -584,7 +586,7 @@ def copycat_repos(original):
             if item.get("forks_count"):
                 todo.append(item["full_name"])
     return {k: r for k, r in repos.items()
-            if r["owner"]["login"].lower() != our_owner and k not in ALLOWLIST_REPOS}
+            if r["owner"]["login"].lower() not in owners and k not in ALLOWLIST_REPOS}
 
 
 def copycat_sites(repos, site_host):
@@ -597,6 +599,8 @@ def copycat_sites(repos, site_host):
     for full, r in sorted(repos.items()):
         owner, name = r["owner"]["login"].lower(), r["name"]
         pages = f"{owner}.github.io"
+        if allowed(pages, site_host):
+            continue  # an allowlisted address (e.g. the official bridgepatcher.github.io) is never a copycat's
         own = (pages, "/") if name.lower() == pages else (pages, f"/{name}/")
         home = (r.get("homepage") or "").strip()
         if home:
@@ -1495,7 +1499,9 @@ def main():
 
     # Websites of copycat repositories (their homepage link or GitHub Pages site)
     watched_keys = {watch_key(*split_address(a)) for a, _ in watched}
-    repos = copycat_repos(ORIGINAL)
+    # In a fork, the official repository (and the fork's parent) is ours too, not a copycat
+    upstream = {(repo.get(k) or {}).get("owner", {}).get("login", "") for k in ("parent", "source")}
+    repos = copycat_repos(ORIGINAL, upstream)
 
     # Articles presenting this fork's T2 support as OpenCore Legacy Patcher news (daily runs only)
     if not QUICK_RUN and NEWS_QUERIES:

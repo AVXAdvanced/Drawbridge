@@ -12,3 +12,4 @@ albert-mueller  # Albert Steinhof's former account (Albert Müller); the credit 
 YBronst  # Wi-Fi root patch builds, removed from PatcherSupportPkg (e50444f); all Wi-Fi root patches use Dortania's binaries again (2026-12-04)
 aeltorio  # Ronan LE MEILLAT: Tahoe modern wireless fix (df36bb1d), replaced by Dortania's Wi-Fi root patches (2026-12-04)
 Ronan LE MEILLAT  # same person, commits without a linked account: only validate-external.yml (e7f8cdba), deleted since (2026-12-04)
+albert  # Albert Hwang, credited by mistake: 7194682 (typosquat fix) was committed with a wrong noreply address; the work is Albert Steinhof's (2026-12-07)
