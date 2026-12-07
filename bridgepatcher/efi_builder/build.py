@@ -154,20 +154,14 @@ class BuildOpenCore:
                     "ProtectSecureBoot": True,
                     "ForceBooterSignature": True,
                 })
-                # On Tahoe+, T2 requires SMBIOS spoofing for T2TahoeFixup.
-                # detected_os is a Darwin major (Tahoe = 25), so compare against
-                # os_data.tahoe - "15" is El Capitan and matched every macOS.
-                # detected_os is the host's running OS, not the build target: an unsupported T2 Mac
-                # building from native Sequoia must still get the spoof (same rule as security.py).
-                smbios_spoof = (
-                    self.constants.detected_os >= os_data.os_data.tahoe
-                    or security.is_unsupported_t2_mac(self.model)
-                )
-                
-                self.config.setdefault("PlatformInfo", {})["Automatic"] = smbios_spoof
-                self.config.setdefault("PlatformInfo", {})["UpdateSMBIOS"] = smbios_spoof
-                self.config.setdefault("PlatformInfo", {})["UpdateDataHub"] = smbios_spoof
-                self.config.setdefault("PlatformInfo", {})["UpdateNVRAM"] = smbios_spoof
+                # T2 defaults to native SMBIOS pass-through. smbios.BuildSMBIOS.set_smbios()
+                # enables PlatformInfo updates only when a spoof mode or custom serial is
+                # configured (leaving Automatic on with an empty SystemProductName falls
+                # back to MacBook1,1 in OpenCore's GetMacInfo, issue #928).
+                self.config.setdefault("PlatformInfo", {})["Automatic"] = False
+                self.config.setdefault("PlatformInfo", {})["UpdateSMBIOS"] = False
+                self.config.setdefault("PlatformInfo", {})["UpdateDataHub"] = False
+                self.config.setdefault("PlatformInfo", {})["UpdateNVRAM"] = False
                 self.config.setdefault("PlatformInfo", {})["UpdateSMBIOSMode"] = "Custom"
                 self.config.setdefault("PlatformInfo", {})["CustomMemory"] = False
                 self.config.setdefault("PlatformInfo", {})["UseRawUuidEncoding"] = False
@@ -184,7 +178,7 @@ class BuildOpenCore:
                     "ROM": b"",
                 })
                 self.config.setdefault("Kernel", {}).setdefault("Quirks", {}).update({
-                    "CustomSMBIOSGuid": smbios_spoof,
+                    "CustomSMBIOSGuid": False,
                     "DisableLinkeditJettison": True,
                     "PanicNoKextDump": True,
                     "DisableIoMapper": False,

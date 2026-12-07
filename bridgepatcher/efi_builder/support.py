@@ -174,6 +174,28 @@ class BuildSupport:
             raise ValueError(f"{kext_name} version mismatch: expected {expected}, got {found or 'unknown'}")
         logging.info(f"- Verified {kext_name} {found} ({zip_path.name})")
 
+        # Temporary workaround for closed-source T2TahoeFixup 1.0.26 (remove once
+        # replaced by an open-source kext):
+        # T2Fixup::processKext unconditionally hooks _image4_trust_set_payload and
+        # _image4_trust_evaluate when AppleImage4 loads. hookImage4TrustEvaluate uses
+        # the wrong signature (void*, Image4TrustResult*, void*) instead of Apple's
+        # (image4_trust_t, void *ctx, callback_t) and writes to ctx+0x8 / ctx+0x10
+        # whenever *(void **)(ctx+0x8) == NULL, even with -t2noimg4fix set. Those hooks
+        # were an unsuccessful attempt to bypass the ENEEDAUTH (81) root-mount panic
+        # that the boot.efi x86legacyap ARV redirect now fixes cleanly.
+        # The Kernel -> Patch turns the AppleImage4 branch jne (0f 85) at 0x4cd9 into
+        # nop; jmp (90 e9), leaving all other T2TahoeFixup hooks untouched. Strictly
+        # gated on version 1.0.26 so a replacement kext automatically leaves it off.
+        if found == "1.0.26":
+            img4_patch = self.get_item_by_kv(
+                self.config["Kernel"]["Patch"],
+                "Comment",
+                "Disable broken AppleImage4 hooks in T2TahoeFixup 1.0.26",
+            )
+            if img4_patch:
+                logging.info("- Disabling broken AppleImage4 hooks in T2TahoeFixup 1.0.26")
+                img4_patch["Enabled"] = True
+
 
     @staticmethod
     def _sha256_of(path: Path) -> str:
