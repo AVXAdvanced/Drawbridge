@@ -2,6 +2,10 @@
 #
 # Credits everyone whose work is on main in README.md ("## Credits"), and adds the parts
 # of their work their entry doesn't mention yet, by committing the fix to main itself.
+# This isn't a one-off at someone's first merge: every push to main re-checks everyone, adds
+# areas they've started working on since, and refreshes the script's own "work on ..." bullets
+# with what exactly they did (kext names, their biggest changes), so credits keep growing with
+# the work. Bullets a human wrote or reworded are left as they are.
 # Missing credit is usually an oversight by whoever brought the work in, not a violation
 # worth an issue, so nothing is reported: README.md just gets fixed.
 # See .github/scripts/credit_autofix.py for what counts and what gets written; reword the
@@ -42,7 +46,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       # Their own project: never added
       MAINTAINERS: "albert-steinhof albert-robert-schumann albert-mueller p8bpg9zrw7-collab"
-      # An existing entry gets a bullet for an area once this many of the person's commits are in it
+      # An entry a human wrote gets a bullet for an area once this many of the person's commits are
+      # in it (entries the script wrote itself get one for every area with work, like new ones)
       MIN_AREA_COMMITS: "5"
       DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
     steps:

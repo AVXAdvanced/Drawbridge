@@ -1,4 +1,19 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000005.7 - 4.0.0 alpha 20.5.7
+This release fixes a kernel panic that stopped T2 Macs no longer supported by macOS 26 Tahoe from booting it, fixes OpenCore's SMBIOS settings on T2 Macs, and fixes audio root patches on older Macs. All fixes in this release are by [cook0001](https://github.com/cook0001).
+
+This release:
+- fixes a kernel panic ("Need authenticator (81)") while mounting the system volume when booting macOS 26 Tahoe on T2 Macs that Tahoe no longer supports, such as the Mac mini 2018 (Macmini8,1). Tahoe no longer ships the boot manifest these Macs need, so macOS couldn't verify the system volume. BridgePatcher's OpenCore now makes boot.efi use the generic x86 manifest on these Macs, only when building for Tahoe. Fixes [cook0001/T2-OCLP-RnD#6](https://github.com/cook0001/T2-OCLP-RnD/issues/6)
+- works around a bug in T2TahoeFixup 1.0.26, which changes macOS's AppleImage4 trust checks even when `-t2noimg4fix` is set and can break later Cryptex and AMFI checks. BridgePatcher's OpenCore now skips that part of the kext. The workaround is only turned on for T2TahoeFixup 1.0.26 and will be removed once a fixed version is out
+- fixes OpenCore's SMBIOS settings on T2 Macs. When the SMBIOS spoofing level is "None", OpenCore no longer updates SMBIOS, DataHub or NVRAM and keeps your Mac's own tables. Before, OpenCore could fall back to identifying the Mac as a MacBook1,1. Fixes [#928](https://github.com/bridgepatcher/BridgePatcher/issues/928)
+- fixes the Legacy Audio root patch on 34 Macs from before 2012: when AppleALC was turned off, the patch for Macs without GOP (AppleHDA from macOS 10.13.6) was never offered, because the check for AppleALC never matched
+- fixes Modern Audio overwriting Legacy Audio on macOS 26 Tahoe. Modern Audio is now skipped on Tahoe when Legacy Audio is installed (iMac7,1 and iMac8,1, and Macs from before 2012 without AppleALC); Macs from before 2012 with AppleALC still get Modern Audio. Legacy Audio on Ventura and newer now also uses the Kernel Debug Kit and rebuilds the kernel cache, and gets the same Tahoe AppleHDA fix as Modern Audio, so its audio kexts load on Tahoe
+- on T1 Macs running macOS 26 Tahoe, the root patcher now shows when Touch ID and Apple Pay are off because the default native-keystore EFI is in use, instead of only showing "T1 Security: DETECTED". The T1 info dialog now points to the right place to turn on T1 Touch ID: OpenCore > Extras, not Settings > Extras
+
+What you may notice:
+- on T2 Macs that Tahoe no longer supports, rebuild OpenCore with this version and reboot to get the boot fix
+- the T1 Touch ID option itself hasn't changed, it's only easier to find
+
 ## 4.0.0.2000005.6 - 4.0.0 alpha 20.5.6
 This release fixes a bug where T2TahoeFixup may run on versions between macOS 11 Big Sur and macOS 15 Sequoia, where the kext may cause the AppleKeyStore to hang or even kernel panic on T2 Macs that support these versions natively.
 

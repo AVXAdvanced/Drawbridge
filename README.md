@@ -31,14 +31,14 @@
 > Patcher contributors. See [LICENSE.txt](LICENSE.txt).
 
 ### 👑 Authorship & Contributions
-BridgePatcher is led by **albert-steinhof (Albert Steinhof)**. While building upon work by Dortania and Acidanthera, BridgePatcher independently engineered the critical solutions that make macOS 26 Tahoe fully usable on legacy and T1/T2 hardware:
+BridgePatcher is led by **albert-steinhof (Albert Steinhof)**. It is built on [Dortania's OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher) and on [Acidanthera's](https://github.com/acidanthera) OpenCorePkg, Lilu and kexts. On top of that, BridgePatcher and its contributors engineered the solutions that make macOS 26 Tahoe usable on legacy and T1/T2 hardware. Who did what is listed under [Credits](#credits):
 
 1. **T1 Security & Native Login**: Engineered the Native Software Keystore login flow on macOS Tahoe for `MacBookPro14,1`, `MacBookPro14,2`, and `MacBookPro14,3` (retaining Apple ID/iCloud, resolving Keychain panics).
 2. **Broadcom Wi-Fi Restoration**: Unblocked the `IOSkywalkFamily` kernel stack in the EFI builder and root patcher on macOS 15 & 26 Tahoe, restoring full Wi-Fi functionality on Broadcom chipsets (`14E4:43BA`).
 3. **GPU Hardware Acceleration & GuC**: Injected Intel GuC firmware loading (`igfxfw=2`) and display port keepalive (`igfxonln=1`) for Kaby Lake, eliminating Tahoe UI micro-stutters.
 4. **AMD Polaris Power-Gating**: Developed the `radpg=15` and `agdpmod=pikera` patch combination for Radeon Pro 555/560 dGPUs, eliminating GPU switching lags.
 5. **AMD Legacy GCN Fix**: Resolved the missing `AMDOpenCL` import bug in root patch payloads.
-6. **Tahoe Metal Libraries**: Ported [MetallibSupportPkg](https://github.com/Medelcartelinc/MetallibSupportPkg) to macOS Tahoe (26.x) with multi-endpoint fallback.
+6. **Tahoe Metal Libraries**: Ported [Dortania's MetallibSupportPkg](https://github.com/dortania/MetallibSupportPkg) to macOS Tahoe (26.x) with multi-endpoint fallback ([Medelcartelinc/MetallibSupportPkg](https://github.com/Medelcartelinc/MetallibSupportPkg)).
 
 ---
 
@@ -107,18 +107,16 @@ To run the project from source, see here: [Build and run from source](./SOURCE.m
 
 ## Credits
 
-* [Acidanthera](https://github.com/Acidanthera)
-    * OpenCorePkg, as well as many of the core kexts and tools
-* [DhinakG](https://github.com/DhinakG)
-    * Main co-author of the original OpenCore Legacy Patcher by Dortania
-* [Khronokernel](https://github.com/Khronokernel)
-    * Main co-author of the original OpenCore Legacy Patcher by Dortania
-    * Great amounts of help with debugging, and code suggestions for Dortania's OpenCore Legacy Patcher
-* [Ausdauersportler](https://github.com/Ausdauersportler)
-    * iMacs Metal GPUs Upgrade Patch set and documentation
+BridgePatcher is based on Dortania's OpenCore Legacy Patcher, so its credits come in two parts: the
+people who built BridgePatcher on top of it, and everyone credited by Dortania for the original
+project, whose work BridgePatcher still contains. Entries marked "work on ..." are added and kept up
+to date automatically from the commit history on main (see `.github/scripts/credit_autofix.py`);
+reword them freely.
+
+### BridgePatcher
+
 * [nxvid](https://github.com/nxvid/OpenCore-Legacy-Patcher-T2/)
     * for documenting and fixing an issue where sbvmm might not have been injected on T2 Macs
-
 * [Matteo](https://github.com/Medelcartelinc) and [Matteo](https://github.com/matteoiacca)
     * Adding support for T1 Macs on Tahoe
     * writing patches for T1 and non-T1 Macs for macOS 26 Tahoe
@@ -144,7 +142,6 @@ To run the project from source, see here: [Build and run from source](./SOURCE.m
 * [TheRaddish1313](https://github.com/TheRaddish1313)
     * for fixing framebuffer issues and boot args
     * testing and troubleshooting
-* [vit9696](https://github.com/vit9696)
 * [Albert Steinhof](https://github.com/albert-steinhof/) and [Albert Robert Schumann](https://github.com/albert-robert-schumann)
     * Main author of BridgePatcher
     * Adding support for unsupported T2 Macs
@@ -171,6 +168,24 @@ To run the project from source, see here: [Build and run from source](./SOURCE.m
     * work on root patching
     * work on bug fixes and improvements to the patcher
 <!-- credit-autofix: new contributors are added above this line -->
+
+### Dortania's OpenCore Legacy Patcher
+
+Credited in [Dortania's OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher#credits), which BridgePatcher is based on:
+
+* [Dortania](https://github.com/dortania)
+    * [OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher), the project BridgePatcher is based on, as well as PatcherSupportPkg and MetallibSupportPkg
+* [Acidanthera](https://github.com/Acidanthera)
+    * OpenCorePkg, as well as many of the core kexts and tools
+* [DhinakG](https://github.com/DhinakG)
+    * Main co-author of the original OpenCore Legacy Patcher by Dortania
+* [Khronokernel](https://github.com/Khronokernel)
+    * Main co-author of the original OpenCore Legacy Patcher by Dortania
+* [Ausdauersportler](https://github.com/Ausdauersportler)
+    * iMacs Metal GPUs Upgrade Patch set and documentation
+    * Great amounts of help with debugging, and code suggestions for Dortania's OpenCore Legacy Patcher
+* [vit9696](https://github.com/vit9696)
+    * Endless amount of help troubleshooting, determining fixes and writing patches
 * [EduCovas](https://github.com/covasedu)
   * macOS Tahoe patch set
   * [non-Metal patch set](https://github.com/flagersgit/non-metal-frameworks) for nVidia Tesla/Fermi/Maxwell/Pascal, AMD TeraScale 1/2, and Intel Core 1st/2nd Generation GPUs
@@ -239,7 +254,7 @@ To run the project from source, see here: [Build and run from source](./SOURCE.m
   * [SpiGAndromeda](https://github.com/SpiGAndromeda) - AMD Vega 64
   * [turbomacs](https://github.com/turbomacs) - 2014 5k iMac
   * [vinaypundith](https://forums.macrumors.com/members/vinaypundith.1212357/) - MacBook7,1
-   * [ThatStella7922](https://github.com/ThatStella7922) - 2017 13" MacBook Pro (A1708)
+  * [ThatStella7922](https://github.com/ThatStella7922) - 2017 13" MacBook Pro (A1708)
   * zephar - 2008 Mac Pro
   * jazo97 - 2011 15" MacBook Pro
   * And others
