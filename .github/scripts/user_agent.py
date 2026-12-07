@@ -2,7 +2,7 @@
 user_agent.py: The User-Agent the CI scripts send
 
 The same browser user agent the app sends to download servers (see
-bridgepatcher/support/kdk_handler.py), ending in BridgePatcher/<version> with the version
+bridgepatcher/support/network_handler.py), ending in BridgePatcher/<version> with the version
 from bridgepatcher/constants.py. update_user_agents.py keeps its browser versions current.
 """
 

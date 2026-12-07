@@ -111,9 +111,6 @@ class KernelDebugKitObject:
         try:
             results = network_handler.NetworkUtilities().get(
                 KDK_API_LINK,
-                headers={
-                    "User-Agent": f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0/BridgePatcher/{self.constants.patcher_version}"
-                },
                 timeout=5
             )
         except (requests.exceptions.Timeout, requests.exceptions.TooManyRedirects, requests.exceptions.ConnectionError):
