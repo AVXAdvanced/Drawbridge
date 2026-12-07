@@ -14,7 +14,7 @@
 > Websites that present BridgePatcher as an official Dortania product, or offer it for
 > download anywhere else, are not ours — don't download from them. BridgePatcher was
 > formerly called OpenCore Legacy Patcher T2 (OCLP-T2): repositories and websites that
-> still use that name are not ours either.
+> still use that name are not ours either and may contain malware.
 
 > [!CAUTION]
 > **Warnung!**
@@ -25,7 +25,7 @@
 > Dortania-Produkt ausgeben oder woanders zum Herunterladen anbieten, gehören nicht zu
 > diesem Projekt - bitte von solchen Seiten nichts herunterladen. BridgePatcher hieß
 > früher OpenCore Legacy Patcher T2 (OCLP-T2): Repositorys und Seiten, die noch diesen
-> Namen verwenden, gehören ebenfalls nicht zu uns.
+> Namen verwenden, gehören ebenfalls nicht zu uns und können Malware enthalten.
 
 > **Not an official Dortania project.** Please don't report BridgePatcher issues to Dortania.
 >
