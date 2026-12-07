@@ -1,0 +1,139 @@
+name: Comment AppleALC check result
+
+# Posts the result of "Check AppleALC" on the PR: which models AppleALC won't
+# work on with the PR, and why.
+#
+# The check runs on `pull_request` with a read-only token because it executes
+# the PR's builder code. This workflow runs afterwards via workflow_run, from
+# the default branch, with permission to comment - and it never checks out or
+# runs anything from the PR. The artifact was produced by PR code, so it is
+# untrusted data: the PR is looked up through the API, and every string is
+# escaped before it goes into the comment.
+
+on:
+  workflow_run:
+    workflows: ["Check AppleALC"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.conclusion != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: applealc-result
+          path: ${{ runner.temp }}/result
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Comment on the PR
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const MARKER = '<!-- applealc-check-bot -->';
+            const MAX = 60;
+            const { owner, repo } = context.repo;
+            const run = context.payload.workflow_run;
+            const headSha = run.head_sha, short = headSha.slice(0, 7);
+            const dir = `${process.env.RUNNER_TEMP}/result`;
+
+            // --- Find the PR through the API, never from the artifact ---
+            const repoId = context.payload.repository.id;
+            let number = null;
+            for (const p of run.pull_requests || []) {
+              if (p.base && p.base.repo && p.base.repo.id === repoId &&
+                  p.head && p.head.sha === headSha) number = p.number;
+            }
+            if (!number && run.head_repository) {
+              const pulls = await github.paginate(github.rest.pulls.list, {
+                owner, repo, state: 'open', per_page: 100,
+                head: `${run.head_repository.owner.login}:${run.head_branch}` });
+              const match = pulls.find(p => p.head.sha === headSha);
+              if (match) number = match.number;
+            }
+            if (!number) { core.info(`No open PR at ${headSha} - nothing to comment on`); return; }
+            let pr;
+            try {
+              ({ data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number }));
+            } catch (e) {
+              if (e.status === 404) { core.info(`#${number} is not a PR in ${owner}/${repo}`); return; }
+              throw e;
+            }
+            if (pr.state !== 'open' || pr.head.sha !== headSha) {
+              core.info(`PR #${number} has moved on from ${short} - the newer run will comment`);
+              return;
+            }
+
+            // --- Read the result (untrusted data) ---
+            if (fs.existsSync(`${dir}/skipped`)) return;
+            let result = null;
+            try { result = JSON.parse(fs.readFileSync(`${dir}/result.json`, 'utf8')); } catch {}
+            if (!result && run.conclusion === 'success') return;
+
+            const arr = v => Array.isArray(v) ? v : [];
+            const fatal = !result ? 'no result was produced' : (result.fatal ? String(result.fatal) : null);
+            const rows = result ? arr(result.new_by_model) : [];
+            const known = result ? arr(result.known_by_model) : [];
+            const errors = result ? arr(result.errors) : [];
+            const version = result && result.version ? result.version : '?';
+            const esc = s => String(s ?? '').replace(/[|`<>\[\]\\]/g, c => '&#' + c.charCodeAt(0) + ';')
+                                            .replace(/@/g, '@​').replace(/\s+/g, ' ').slice(0, 400);
+            const models = list => [...new Set(list.filter(r => r.kind !== 'kext').map(r => String(r.model)))].sort();
+            const table = list => `| Model | Problem | Builds |\n|---|---|---|\n` +
+              list.slice(0, MAX).map(r => `| <code>${esc(r.model)}</code> | ${esc(r.message)} | ${esc(arr(r.builds).join('; '))} |`).join('\n') +
+              (list.length > MAX ? `\n\n…and ${list.length - MAX} more - see the [workflow run](${run.html_url}).` : '');
+
+            const knownSection = known.length
+              ? `\n\n<details><summary>ℹ️ Already broken on <code>main</code> - ${models(known).length} model(s), not caused by this PR</summary>\n\n` +
+                `These don't fail this check - fixing them here is welcome.\n\n${table(known)}\n</details>`
+              : '';
+            const errorSection = errors.length
+              ? `\n\n<details><summary>${errors.length} build(s) couldn't be checked</summary>\n\n| Build | Model | Error |\n|---|---|---|\n` +
+                errors.slice(0, MAX).map(e => `| <code>${esc(e.case)}</code> | <code>${esc(e.subject)}</code> | ${esc(e.message)} |`).join('\n') +
+                `\n</details>`
+              : '';
+
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const existing = comments.find(c => c.body && c.body.includes(MARKER) && c.user && c.user.type === 'Bot' && c.user.login === 'github-actions[bot]');
+
+            let body;
+            if (!fatal && !rows.length) {
+              if (!existing) return;   // never complained - stay quiet
+              body = `${MARKER}\n### ✅ AppleALC check OK\n\n` +
+                `AppleALC ${esc(version)} is set up correctly for every Mac again (checked at ${short}). Thanks!\n\n` +
+                `<details><summary>Deutsch</summary>\n\nAppleALC ${esc(version)} ist wieder für jeden Mac korrekt eingerichtet (geprüft bei ${short}). Danke!\n</details>` +
+                knownSection + errorSection;
+            } else if (fatal) {
+              body = `${MARKER}\n### ⚠️ The AppleALC check could not run\n\n` +
+                `The check couldn't build EFIs from this PR (at ${short}):\n\n> ${esc(fatal)}\n\n` +
+                `This usually means the PR breaks \`efi_builder\` or an import it needs. See the [workflow run](${run.html_url}). ` +
+                `This comment updates on every push.\n\n` +
+                `<details><summary>Deutsch</summary>\n\nDer Check konnte aus diesem PR (bei ${short}) keine EFIs bauen - meist bricht der PR \`efi_builder\` ` +
+                `oder einen benötigten Import. Details im Workflow-Log.\n</details>` + knownSection + errorSection;
+            } else {
+              const m = models(rows);
+              body = `${MARKER}\n### 🔇 With this PR, AppleALC won't work on ${m.length} model(s)\n\n` +
+                m.map(x => `<code>${esc(x)}</code>`).join(', ') + `\n\n${table(rows)}\n\n` +
+                `Checked at ${short} with AppleALC ${esc(version)}. Only problems introduced by this PR are listed. ` +
+                `This is a static check (runners can't load kexts): it checks the bundled kext and what the EFI builder puts into ` +
+                `\`config.plist\` and \`EFI/OC/Kexts\` for every model. This comment updates on every push.\n\n` +
+                `<details><summary>Deutsch</summary>\n\nMit diesem PR (bei ${short}) funktioniert AppleALC auf ${m.length} Modell(en) nicht - ` +
+                `Modelle und Grund stehen in der Tabelle oben. Aufgeführt sind nur Fehler, die dieser PR neu einführt.\n</details>` +
+                knownSection + errorSection;
+            }
+
+            if (body.length > 65000) body = body.slice(0, 64000) + `\n\n…truncated - see the [workflow run](${run.html_url}).`;
+            if (existing) await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
