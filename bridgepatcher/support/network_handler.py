@@ -15,9 +15,12 @@ from . import utilities
 from .. import constants
 
 # Every request goes out with the same Edge user agent, ending in BridgePatcher/<version>.
-# Only the AppleDB catalog sends its own Safari user agent (see sucatalog/products_appledb.py).
-# .github/scripts/update_user_agents.py keeps the browser version current.
+# Only the AppleDB catalog (sucatalog/products_appledb.py) and the Ask ChatGPT window
+# (wx_gui/gui_support.py) send Safari's user agent instead.
+# .github/scripts/update_user_agents.py keeps the browser versions current.
 USER_AGENT = f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0/BridgePatcher/{constants.Constants().patcher_version}"
+
+SAFARI_USER_AGENT = f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15/BridgePatcher/{constants.Constants().patcher_version}"
 
 SESSION = requests.Session()
 SESSION.headers["User-Agent"] = USER_AGENT

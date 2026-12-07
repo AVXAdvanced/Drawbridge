@@ -101,8 +101,9 @@ class ChatGPTWebView(wx.Frame):
             self.SetSize(clamped_size)
 
         self.browser = wx.html2.WebView.New(self)
-        # Same Edge user agent as the rest of the app, set before the first page loads
-        if not self.browser.SetUserAgent(network_handler.USER_AGENT):
+        # Safari's user agent, set before the first page loads: the web view is WebKit, and
+        # Google refuses to sign in a WebKit view that claims to be Edge
+        if not self.browser.SetUserAgent(network_handler.SAFARI_USER_AGENT):
             logging.warning("- Could not set the ChatGPT window's user agent, using the web view's default")
         self.browser.LoadURL(url)
 
