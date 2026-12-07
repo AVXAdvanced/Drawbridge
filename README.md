@@ -121,10 +121,10 @@ reword them freely.
     * Adding support for T1 Macs on Tahoe
     * writing patches for T1 and non-T1 Macs for macOS 26 Tahoe
     * fixing some bugs, testing and documenting issues
-    * work on the GUI
-    * work on kexts: T2TahoeFixup, RestrictEvents, libT2Stage2Bypass
+    * work on the GUI: fix Developer Mode toggles and restore missing UI components in experimental mode; implement Dual Mode Launcher & Restore GUI Settings; UI: Add kwargs to BuildFrame to fix install and save bypasses
+    * work on kexts: T2TahoeFixup, RestrictEvents, libT2Stage2Bypass, SpoofVMM, BroadcomVTD-Tahoe, WhateverName
     * work on the build pipeline and packaging
-    * work on payload tools
+    * work on payload tools: T1BiometricShim: fix performCommand outSize signature and prevent SIGSEGV in bzero; sys_patch: Add T1BiometricShim for Touch ID support on macOS 26 Tahoe; T2: add patch_t2_manifest.py to payloads/Tools for Stage 2 BuildManifest identity injection
 * [zkennedy137](https://github.com/zkennedy137)
     * testing, documenting, and fixing issues with unsupported T2 Macs
 * [gandolf243](https://github.com/gandolf243)
@@ -134,7 +134,7 @@ reword them freely.
     * work on documentation
     * work on CI workflows and repository automation
     * work on the OpenCore EFI builder and config
-    * work on the Privileged Helper Tool
+    * work on the Privileged Helper Tool: fix issue with PHT 2.0.0; fix bundle ID issue
     * work on kexts: RestrictEvents, WhateverGreen
 * [DrDonk](https://github.com/DrDonk)
     * for helping to write a valid patch for AppleKeyStore
@@ -164,9 +164,10 @@ reword them freely.
 * [laobamac](https://github.com/laobamac)
     * [SimpleHDA](https://github.com/laobamac/SimpleHDA), which restores audio on macOS 26 Tahoe for the iMac19,1 and iMac19,2 without root patching (downloaded from laobamac's releases while building OpenCore, not bundled)
 * [cook0001](https://github.com/cook0001)
-    * work on the GUI
-    * work on root patching
+    * work on the GUI: clarify T1 Touch ID status and OpenCore Extras path on macOS Tahoe
+    * work on root patching: fix Legacy Audio AppleALC detection and Tahoe Modern Audio conflict
     * work on bug fixes and improvements to the patcher
+    * work on the OpenCore EFI builder and config: fix T2 PlatformInfo defaults and CustomSMBIOSGuid sync; fix ARV root mount panic (81) on dropped T2 Macs booting Tahoe; work around broken AppleImage4 hooks in T2TahoeFixup 1.0.26
 <!-- credit-autofix: new contributors are added above this line -->
 
 ### Dortania's OpenCore Legacy Patcher
