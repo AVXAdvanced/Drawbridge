@@ -1,4 +1,7 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000005.9 - 4.0.0 alpha 20.5.9
+This release fixes a bug where ChatGPT may not parse properly pure WebKit user agents properly by switching to a Safari user agent.
+
 ## 4.0.0.2000005.8 - 4.0.0 alpha 20.5.8
 This update changes the user agent across the entire app except for AppleDB to Edge-like user agent to improve download speeds and reliability.
 
