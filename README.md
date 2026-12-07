@@ -38,7 +38,6 @@ BridgePatcher is led by **albert-steinhof (Albert Steinhof)**. It is built on [D
 3. **GPU Hardware Acceleration & GuC**: Injected Intel GuC firmware loading (`igfxfw=2`) and display port keepalive (`igfxonln=1`) for Kaby Lake, eliminating Tahoe UI micro-stutters.
 4. **AMD Polaris Power-Gating**: Developed the `radpg=15` and `agdpmod=pikera` patch combination for Radeon Pro 555/560 dGPUs, eliminating GPU switching lags.
 5. **AMD Legacy GCN Fix**: Resolved the missing `AMDOpenCL` import bug in root patch payloads.
-6. **Tahoe Metal Libraries**: Ported [Dortania's MetallibSupportPkg](https://github.com/dortania/MetallibSupportPkg) to macOS Tahoe (26.x) with multi-endpoint fallback ([Medelcartelinc/MetallibSupportPkg](https://github.com/Medelcartelinc/MetallibSupportPkg)).
 
 ---
 
