@@ -330,6 +330,19 @@ def modern_audio_root_patch_installed() -> bool:
     return Path("/System/Library/Extensions/AppleHDA.kext").exists()
 
 
+def t1_tahoe_kexts_loaded() -> bool:
+    """
+    Whether the booted EFI injected the legacy T1 kexts on macOS Tahoe.
+
+    KernelRelayHost was removed in macOS 15.0 Beta 3, so on Tahoe it is only
+    loaded when OpenCore injected the T1 kexts ("T1 Touch ID on macOS Tahoe").
+    """
+    try:
+        return bool(check_kext_loaded("com.apple.driver.KernelRelayHost"))
+    except OSError:  # kmutil / kextstat missing (not running on macOS)
+        return False
+
+
 def check_secure_boot_model():
     sbm_byte = get_nvram("HardwareModel", "94B73556-2197-4702-82A8-3E1337DAFBFB", decode=False)
     if sbm_byte:

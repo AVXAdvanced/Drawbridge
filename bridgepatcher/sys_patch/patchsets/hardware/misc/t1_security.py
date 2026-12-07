@@ -2,6 +2,8 @@
 t1_security.py: T1 Security Chip detection
 """
 
+import logging
+
 from ..base import BaseHardware, HardwareVariant
 
 from ...base import PatchType
@@ -18,6 +20,7 @@ class T1SecurityChip(BaseHardware):
         super().__init__(xnu_major, xnu_minor, os_build, global_constants)
 
         self._t1_kexts_loaded: bool = None  # Cached result of _tahoe_t1_kexts_loaded()
+        self._logged_native_keystore: bool = False
 
 
     def name(self) -> str:
@@ -59,10 +62,7 @@ class T1SecurityChip(BaseHardware):
         do anything there, so it isn't installed.
         """
         if self._t1_kexts_loaded is None:
-            try:
-                self._t1_kexts_loaded = utilities.check_kext_loaded("com.apple.driver.KernelRelayHost") != ""
-            except OSError:  # kmutil / kextstat missing (not running on macOS)
-                self._t1_kexts_loaded = False
+            self._t1_kexts_loaded = utilities.t1_tahoe_kexts_loaded()
         return self._t1_kexts_loaded
 
 
@@ -82,6 +82,10 @@ class T1SecurityChip(BaseHardware):
         if self._xnu_major >= os_data.tahoe and self._tahoe_t1_kexts_loaded() is False:
             # BridgePatcher: native keystore on Tahoe (default EFI build), no Touch ID / Apple Pay
             # userspace, as there are no T1 kexts for it to talk to
+            if self._logged_native_keystore is False:
+                logging.info("- T1 Mac on macOS Tahoe using native keystore (KernelRelayHost not loaded): skipping Touch ID / Apple Pay userspace patches")
+                logging.info("- To enable Touch ID on Tahoe, toggle OpenCore > Extras > 'T1 Touch ID on macOS Tahoe', rebuild OpenCore, reboot, then revert and reapply root patches")
+                self._logged_native_keystore = True
             return {
                 "T1 Security Chip": {
                     **tahoe_feature_flags,

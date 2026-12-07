@@ -159,7 +159,7 @@ T1 SECURITY CHIP & AUTHENTICATION ON MACOS TAHOE (26.x)
      turn off the KyberInTheSEPRegisteredKeys feature flag.
   4. No Touch ID on Tahoe. The Touch Bar keeps working.
 
-• Opt-in: Settings > Extras > "T1 Touch ID on macOS Tahoe"
+• Opt-in: OpenCore > Extras > "T1 Touch ID on macOS Tahoe"
   Experimental. Loads the T1 kexts on Tahoe for Touch ID, with the sync and
   keychain issue above. After changing it: rebuild and install OpenCore,
   reboot, then revert and reapply root patches.
