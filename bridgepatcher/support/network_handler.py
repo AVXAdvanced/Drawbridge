@@ -12,8 +12,15 @@ from typing import Optional
 from pathlib import Path
 from urllib.parse import urlsplit
 from . import utilities
+from .. import constants
+
+# Every request goes out with the same Edge user agent, ending in BridgePatcher/<version>.
+# Only the AppleDB catalog sends its own Safari user agent (see sucatalog/products_appledb.py).
+# .github/scripts/update_user_agents.py keeps the browser version current.
+USER_AGENT = f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0/BridgePatcher/{constants.Constants().patcher_version}"
 
 SESSION = requests.Session()
+SESSION.headers["User-Agent"] = USER_AGENT
 
 class DownloadStatus(enum.Enum):
     INACTIVE:    str = "Inactive"
@@ -27,7 +34,7 @@ class NetworkUtilities:
 
     def verify_network_connection(self) -> bool:
         try:
-            requests.head(self.url, timeout=5, allow_redirects=True)
+            SESSION.head(self.url, timeout=5, allow_redirects=True)
             return True
         except (requests.exceptions.Timeout, requests.exceptions.TooManyRedirects,
                 requests.exceptions.ConnectionError, requests.exceptions.HTTPError):
