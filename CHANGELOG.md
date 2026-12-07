@@ -10,10 +10,6 @@ This release:
 - fixes Modern Audio overwriting Legacy Audio on macOS 26 Tahoe. Modern Audio is now skipped on Tahoe when Legacy Audio is installed (iMac7,1 and iMac8,1, and Macs from before 2012 without AppleALC); Macs from before 2012 with AppleALC still get Modern Audio. Legacy Audio on Ventura and newer now also uses the Kernel Debug Kit and rebuilds the kernel cache, and gets the same Tahoe AppleHDA fix as Modern Audio, so its audio kexts load on Tahoe
 - on T1 Macs running macOS 26 Tahoe, the root patcher now shows when Touch ID and Apple Pay are off because the default native-keystore EFI is in use, instead of only showing "T1 Security: DETECTED". The T1 info dialog now points to the right place to turn on T1 Touch ID: OpenCore > Extras, not Settings > Extras
 
-What you may notice:
-- on T2 Macs that Tahoe no longer supports, rebuild OpenCore with this version and reboot to get the boot fix
-- the T1 Touch ID option itself hasn't changed, it's only easier to find
-
 ## 4.0.0.2000005.6 - 4.0.0 alpha 20.5.6
 This release fixes a bug where T2TahoeFixup may run on versions between macOS 11 Big Sur and macOS 15 Sequoia, where the kext may cause the AppleKeyStore to hang or even kernel panic on T2 Macs that support these versions natively.
 
