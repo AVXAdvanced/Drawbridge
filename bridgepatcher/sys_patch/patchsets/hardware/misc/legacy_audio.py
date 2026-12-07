@@ -65,7 +65,7 @@ class LegacyAudio(BaseHardware):
                                       "iMac12,1",
                                       "iMac12,2",
                                       "MacPro3,1"
-        ] and utilities.check_kext_loaded("as.vit9696.AppleALC") is False)
+        ] and utilities.check_kext_loaded("as.vit9696.AppleALC") == "")
 
 
     def native_os(self) -> bool:
@@ -83,6 +83,13 @@ class LegacyAudio(BaseHardware):
         Type of hardware variant
         """
         return HardwareVariant.MISCELLANEOUS
+
+
+    def requires_kernel_debug_kit(self) -> bool:
+        """
+        Apple no longer provides standalone kexts in the base OS
+        """
+        return self._xnu_major >= os_data.ventura.value
 
 
     def _missing_gop_patches(self) -> dict:

@@ -862,7 +862,11 @@ class PatchSysVolume:
         # Fatal: AppleHDA.kext is already installed at this point, so continuing would
         # rebuild the kernel collections and seal a snapshot with a kext that cannot
         # link (or has an invalid signature), and report success with no audio.
-        if "Modern Audio" in required_patches:
+        # Applies to Legacy Realtek / Legacy Non-GOP on Tahoe as well: 10.11.6 and
+        # 10.13.6 AppleHDAController.kext also reference _ml_cpu_int_event_time.
+        if self.constants.detected_os >= os_data.os_data.tahoe and any(
+            x in required_patches for x in ["Modern Audio", "Legacy Realtek", "Legacy Non-GOP"]
+        ):
             try:
                 sys_patch_helpers.SysPatchHelpers(self.constants).tahoe_applehda_patch(self.mount_location)
             except Exception as e:
