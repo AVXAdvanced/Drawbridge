@@ -18,7 +18,8 @@ RELEASE and DEBUG:
   kext-version       its version matches constants.applealc_version
 
 Part 2 - an EFI build for every model in model_array.SupportedSMBIOS, made from
-another Mac (as when building a USB installer), for a Sequoia and a Tahoe host:
+another Mac (as when building a USB installer), for a Monterey, Ventura, Sonoma,
+Sequoia and Tahoe host (HOSTS):
   alc:on       default settings (AppleALC allowed)
   alc:off      "Allow AppleALC Audio" turned off
   alc:debug    DEBUG kexts
@@ -53,6 +54,10 @@ MaxKernel cover that macOS), not from a live Mac:
   rp-no-applehda     Tahoe dropped AppleHDA. AppleALC only patches AppleHDA,
                      so with AppleALC loaded, a root patch (Modern Audio, Legacy
                      Audio) or SimpleHDA has to bring it back - otherwise no audio
+  rp-applehda-conflict  two root patches overwrite AppleHDA.kext with different
+                     versions (e.g. Legacy Realtek 10.11.6 and Modern Audio
+                     26.0 Beta 1 on Tahoe) - the last one wins and the stack is
+                     mixed (AppleHDA from one release, IOAudioFamily from another)
   rp-applehda-twice  SimpleHDA loaded and a root patch installs AppleHDA on the
                      system volume as well - the stack loads twice
   rp-no-fallback     AppleALC not loaded on a Mac that needs AppleHDA replaced
@@ -108,6 +113,10 @@ APPLE_BOOT_GUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
 ALC_ID = "as.vit9696.AppleALC"
 LILU_ID = "as.vit9696.Lilu"
 KERNEL_RE = re.compile(r"^\d+(\.\d+){0,2}$")
+# Kexts of the audio stack a root patch can replace
+# macOS releases each EFI build is made for, and root patches are detected on
+HOSTS = ("monterey", "ventura", "sonoma", "sequoia", "tahoe")
+AUDIO_KEXTS = ("AppleHDA.kext", "IOAudioFamily.kext", "AppleHDAController.kext")
 
 # Mach-O magic numbers
 FAT_MAGIC, FAT_MAGIC_64 = 0xCAFEBABE, 0xCAFEBABF
@@ -240,7 +249,7 @@ def _worker(root: str, case: str, out_path: str) -> None:
     problems, checked, errors = [], 0, []
     enabled_on = []
     models = [m for m in model_array.SupportedSMBIOS if m in smbios_data.smbios_dictionary]
-    hosts = (("Sequoia", os_data.os_data.sequoia), ("Tahoe", os_data.os_data.tahoe))
+    hosts = tuple((name.capitalize(), getattr(os_data.os_data, name)) for name in HOSTS)
     version = constants.Constants().applealc_version
     _, layouts = check_bundle(Path(root), version)
 
@@ -288,6 +297,7 @@ def _worker(root: str, case: str, out_path: str) -> None:
             utilities.check_kext_loaded = real_check
 
     def _applehda_root_patches(model, xnu):
+        # [(patch name, {audio kext: version})] in the order sys_patch applies them
         rc = constants.Constants()
         rc.computer = copy.deepcopy(example_data.iMac.iMac201_Stock)
         rc.computer.real_model = rc.computer.reported_model = model
@@ -297,10 +307,14 @@ def _worker(root: str, case: str, out_path: str) -> None:
             try:
                 item = cls(xnu_major=xnu, xnu_minor=0, os_build="SIM1", global_constants=rc)
                 patches = item.patches()
-                installs = any("AppleHDA.kext" in body.get(PatchType.OVERWRITE_SYSTEM_VOLUME, {}).get("/System/Library/Extensions", {})
-                               for body in patches.values() if isinstance(body, dict))
+                installs = []
+                for patch_name, body in patches.items():
+                    files = body.get(PatchType.OVERWRITE_SYSTEM_VOLUME, {}).get("/System/Library/Extensions", {}) \
+                        if isinstance(body, dict) else {}
+                    if "AppleHDA.kext" in files:
+                        installs.append((patch_name, {k: v for k, v in files.items() if k in AUDIO_KEXTS}))
                 if installs and item.present() and not item.native_os():
-                    found.append(item.name())
+                    found.extend(installs)
             except Exception:  # noqa: BLE001, S112 - GPU patchsets probe hardware the simulated host lacks
                 continue
         return found
@@ -365,10 +379,27 @@ def _worker(root: str, case: str, out_path: str) -> None:
                 loaded = loaded_from(config, host_os)
                 alc_loaded = ALC_ID in loaded and LILU_ID in loaded
                 simplehda_loaded = alc_loaded and "cn.laobamac.SimpleHDA" in loaded
-                patches = applehda_root_patches(model, host_os, loaded)
+                installs = applehda_root_patches(model, host_os, loaded)
+                patches = [name for name, _ in installs]
                 # T2 Macs play audio through the T2 (BridgeAudio), not AppleHDA
                 needs_hda = model not in model_array.T2Macs and (host_os >= os_data.os_data.tahoe or (
                     model in legacy_audio_models and host_os >= os_data.os_data.mojave))
+                versions = {files["AppleHDA.kext"] for _, files in installs}
+                if len(installs) > 1 and len(versions) > 1:
+                    # sys_patch applies patchsets in order, so the last one's AppleHDA stays,
+                    # next to whatever else the earlier ones installed
+                    final = {}
+                    for _, files in installs:
+                        final.update(files)
+                    what = "; ".join(f"{name} installs " + ", ".join(f"{k.removesuffix('.kext')} {v}" for k, v in files.items())
+                                     for name, files in installs)
+                    left = ", ".join(f"{k.removesuffix('.kext')} {v}" for k, v in final.items())
+                    last = installs[-1][0]
+                    if len(set(final.values())) > 1:
+                        outcome = f"{last} is applied last, leaving {left}: a mixed audio stack"
+                    else:
+                        outcome = f"{last} is applied last and overwrites the others, so they do nothing ({left} stays)"
+                    p("rp-applehda-conflict", f"{len(installs)} root patches overwrite AppleHDA with different versions ({what}) - {outcome}")
                 if simplehda_loaded and patches:
                     p("rp-applehda-twice", f"SimpleHDA is loaded and the {', '.join(patches)} root patch installs AppleHDA "
                                            "on the system volume too - the audio stack loads twice")
@@ -376,8 +407,7 @@ def _worker(root: str, case: str, out_path: str) -> None:
                     p("rp-no-applehda", "AppleALC is loaded, but macOS Tahoe has no AppleHDA and no root patch "
                                         "(Modern Audio / Legacy Audio) or SimpleHDA brings it back - AppleALC has nothing to patch, no audio")
                 elif not alc_loaded and needs_hda and not patches and not simplehda_loaded:
-                    p("rp-no-fallback", f"AppleALC is not loaded and no root patch installs AppleHDA on {host_name} "
-                                        "(Legacy Audio is only offered without AppleALC) - no audio")
+                    p("rp-no-fallback", "AppleALC is not loaded and no root patch replaces AppleHDA on this macOS - no audio")
 
             if simplehda and not alc:
                 p("simplehda-order", "SimpleHDA.kext is enabled without AppleALC.kext - it can't attach")

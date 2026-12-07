@@ -95,9 +95,16 @@ jobs:
               list.slice(0, MAX).map(r => `| <code>${esc(r.model)}</code> | ${esc(r.message)} | ${esc(arr(r.builds).join('; '))} |`).join('\n') +
               (list.length > MAX ? `\n\n…and ${list.length - MAX} more - see the [workflow run](${run.html_url}).` : '');
 
+            // Problems main already has: always shown, so every PR author sees them -
+            // they don't fail the PR
+            const knownModels = models(known);
             const knownSection = known.length
-              ? `\n\n<details><summary>ℹ️ Already broken on <code>main</code> - ${models(known).length} model(s), not caused by this PR</summary>\n\n` +
-                `These don't fail this check - fixing them here is welcome.\n\n${table(known)}\n</details>`
+              ? `\n\n### ⚠️ Already broken on \`main\` - not caused by this PR\n\n` +
+                (knownModels.length ? `AppleALC won't work on ${knownModels.length} model(s) on \`main\` already: ` +
+                  knownModels.map(x => `<code>${esc(x)}</code>`).join(', ') + `\n\n` : '') +
+                `These don't fail this check - fixing them here is welcome.\n\n${table(known)}\n\n` +
+                `<details><summary>Deutsch</summary>\n\nDiese Fehler gibt es schon auf \`main\`, sie stammen nicht aus diesem PR und lassen den Check nicht fehlschlagen. ` +
+                `Eine Korrektur in diesem PR ist willkommen.\n</details>`
               : '';
             const errorSection = errors.length
               ? `\n\n<details><summary>${errors.length} build(s) couldn't be checked</summary>\n\n| Build | Model | Error |\n|---|---|---|\n` +
@@ -110,10 +117,12 @@ jobs:
 
             let body;
             if (!fatal && !rows.length) {
-              if (!existing) return;   // never complained - stay quiet
-              body = `${MARKER}\n### ✅ AppleALC check OK\n\n` +
-                `AppleALC ${esc(version)} is set up correctly for every Mac again (checked at ${short}). Thanks!\n\n` +
-                `<details><summary>Deutsch</summary>\n\nAppleALC ${esc(version)} ist wieder für jeden Mac korrekt eingerichtet (geprüft bei ${short}). Danke!\n</details>` +
+              if (!existing && !known.length) return;   // nothing to report - stay quiet
+              body = `${MARKER}\n### ✅ AppleALC check: no new problems\n\n` +
+                (known.length
+                  ? `This PR (at ${short}) doesn't add any AppleALC problem - but \`main\` already has some, listed below.\n\n`
+                  : `AppleALC ${esc(version)} is set up correctly for every Mac (checked at ${short}). Thanks!\n\n`) +
+                `<details><summary>Deutsch</summary>\n\nDieser PR (bei ${short}) führt keine neuen AppleALC-Fehler ein.\n</details>` +
                 knownSection + errorSection;
             } else if (fatal) {
               body = `${MARKER}\n### ⚠️ The AppleALC check could not run\n\n` +
