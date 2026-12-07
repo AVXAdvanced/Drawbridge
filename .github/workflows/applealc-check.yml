@@ -1,0 +1,287 @@
+name: Check AppleALC
+
+# Checks that AppleALC.kext is bundled and set up correctly for every supported
+# Mac, whatever AppleALC version constants.applealc_version names.
+#
+# .github/scripts/check_applealc.py checks every AppleALC zip in payloads, then
+# runs the real EFI builder for every model (Sequoia and Tahoe host; default,
+# "Allow AppleALC Audio" off, DEBUG kexts) and checks config.plist and
+# EFI/OC/Kexts: Lilu present and loaded first, kext copied with the right
+# version/variant, valid MinKernel/MaxKernel, and every layout ID the build
+# sets exists in AppleALC's codec table. See the script for all rules.
+#
+# Static check: GitHub's runners can't load kexts or play audio.
+#
+# Pull requests:
+#   Read-only token - the check runs the PR's builder code. The check script
+#   always comes from the base branch, so a PR can't change what is checked.
+#   Problems that already exist on the base branch don't fail the PR. The
+#   result (which models break and why) is posted on the PR by
+#   applealc-comment.yml.
+#
+# Outside pull requests (push to main, releases, weekly, manual):
+#   The result is kept in one tracking issue ("AppleALC check: Macs where
+#   AppleALC won't work on main"), listing every affected model and its
+#   problem. Opened when problems are found, updated on every run, closed
+#   automatically once everything passes.
+
+on:
+  # No `paths` filter for PRs: with one, a required check would wait forever on
+  # PRs that don't touch the builder. "Decide what to check" skips them instead.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths:
+      - "bridgepatcher/**"
+      - "payloads/Config/**"
+      - "payloads/Kexts/**"
+      - "requirements.txt"
+      - ".github/scripts/check_applealc.py"
+      - ".github/scripts/check_secure_boot_model.py"
+      - ".github/workflows/applealc-check.yml"
+  release:
+    types: [published]
+  schedule:
+    - cron: "15 7 * * 1"   # Mondays 07:15 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: applealc-${{ github.event.pull_request.number || ((github.ref == 'refs/heads/main' || github.ref_type == 'tag') && github.ref) || 'other-branches' }}
+  cancel-in-progress: true
+
+env:
+  # What the builder imports besides the macOS-only modules (pyobjc, wx, ...),
+  # which the script replaces with inert stubs on Linux.
+  CHECK_DEPS: "requests packaging py_sip_xnu markdown markdown2"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Decide what to check
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename'); then
+            echo "::warning::Couldn't list the PR's files - checking everything"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          relevant=$(printf '%s\n' "$files" | grep -E '^(bridgepatcher/|payloads/Config/|payloads/Kexts/|requirements\.txt$|\.github/scripts/check_applealc\.py$|\.github/scripts/check_secure_boot_model\.py$|\.github/workflows/applealc-check\.yml$)' || true)
+          if [ -n "$relevant" ]; then
+            echo "Relevant changes:"; printf '  %s\n' $relevant
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "This PR doesn't change the EFI builder, payloads or the check - nothing to check"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Nothing to check
+        if: steps.scope.outputs.run != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/applealc"
+          echo "skipped" > "$RUNNER_TEMP/applealc/skipped"
+          echo "## AppleALC check" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "✅ This PR doesn't change the EFI builder, \`payloads\` or the check - nothing to check." >> "$GITHUB_STEP_SUMMARY"
+
+      # Trusted copy: the base branch for PRs, otherwise the pushed/released commit.
+      # The check script is always taken from here. lfs: the kext zips may be in LFS.
+      - uses: actions/checkout@v4
+        if: steps.scope.outputs.run == 'true'
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: trusted
+          lfs: true
+          persist-credentials: false
+
+      # The PR (merged with its base, as GitHub tests it). Its code is executed
+      # by the check - fine here, this job can't write anything.
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' && steps.scope.outputs.run == 'true'
+        with:
+          path: pr
+          lfs: true
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        if: steps.scope.outputs.run == 'true'
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: python3 -m pip install --quiet --disable-pip-version-check $CHECK_DEPS
+
+      - name: Check AppleALC
+        id: check
+        if: steps.scope.outputs.run == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set +e
+          out="$RUNNER_TEMP/applealc"
+          mkdir -p "$out"
+          script="trusted/.github/scripts/check_applealc.py"
+
+          if [ ! -f "$script" ]; then
+            # The base branch doesn't have the check yet (e.g. the PR that adds it)
+            echo "::notice::$script doesn't exist on the base branch yet - nothing to check"
+            echo "skipped" > "$out/skipped"
+            echo "rc=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 "$script" --root pr --baseline trusted \
+              --json "$out/result.json" --summary "$out/summary.md"
+          else
+            python3 "$script" --root trusted \
+              --json "$out/result.json" --summary "$out/summary.md"
+          fi
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          [ -f "$out/summary.md" ] && cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: applealc-result
+          path: ${{ runner.temp }}/applealc/
+          # The repo caps artifact retention at 1 day; the commenter reads it right away
+          retention-days: 1
+          if-no-files-found: ignore
+
+      - name: Fail if AppleALC won't work on some Macs
+        if: steps.check.outputs.rc != '' && steps.check.outputs.rc != '0'
+        run: |
+          if [ "${{ steps.check.outputs.rc }}" = "2" ]; then
+            echo "::error::The AppleALC check could not run - see the log above"
+          else
+            echo "::error::AppleALC won't work on some Macs - see the summary for the models and why"
+          fi
+          exit 1
+
+  # Outside PRs: keep the result in one tracking issue.
+  report:
+    needs: check
+    if: >-
+      always() && needs.check.result != 'skipped' && needs.check.result != 'cancelled' &&
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'release')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: applealc-result
+          path: ${{ runner.temp }}/result
+
+      - name: Update tracking issue
+        uses: actions/github-script@v8
+        env:
+          CHECK_RESULT: ${{ needs.check.result }}
+        with:
+          script: |
+            const fs = require('fs');
+            const MARKER = '<!-- applealc-main-report -->';
+            const TITLE = 'AppleALC check: Macs where AppleALC won\'t work on main';
+            const MAX = 200;
+            const { owner, repo } = context.repo;
+            const dir = `${process.env.RUNNER_TEMP}/result`;
+            const sha = context.sha, short = sha.slice(0, 7);
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const isRelease = context.eventName === 'release';
+            const tag = isRelease ? context.payload.release.tag_name : null;
+            const where = isRelease ? `release \`${tag}\` (${short})` : `\`main\` (at ${short})`;
+
+            if (fs.existsSync(`${dir}/skipped`)) return;
+
+            let result = null;
+            try { result = JSON.parse(fs.readFileSync(`${dir}/result.json`, 'utf8')); } catch {}
+            const arr = v => Array.isArray(v) ? v : [];
+            const fatal = !result ? `no result was produced (check job: ${process.env.CHECK_RESULT})` : result.fatal;
+            const rows = result ? arr(result.new_by_model) : [];
+            const errors = result ? arr(result.errors) : [];
+            const version = result && result.version ? String(result.version) : '?';
+
+            const esc = s => String(s ?? '').replace(/[|`<>\[\]\\]/g, c => '&#' + c.charCodeAt(0) + ';')
+                                            .replace(/@/g, '@​').replace(/\s+/g, ' ').slice(0, 500);
+
+            // Only our own issue - anybody can paste the marker into an issue
+            const issues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'all', creator: 'github-actions[bot]', per_page: 100 });
+            const ours = issues.filter(i => !i.pull_request && i.body && i.body.includes(MARKER));
+            const existing = ours.find(i => i.state === 'open') || ours[0];
+
+            if (!fatal && !rows.length) {
+              if (existing && existing.state === 'open') {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
+                  `✅ ${where}: AppleALC ${esc(version)} is set up correctly for every Mac again ([run](${runUrl})). Closing.\n\n` +
+                  `✅ ${where}: AppleALC ${esc(version)} ist wieder für jeden Mac korrekt eingerichtet. Wird geschlossen.` });
+                await github.rest.issues.update({ owner, repo, issue_number: existing.number, state: 'closed', state_reason: 'completed' });
+              }
+              return;
+            }
+
+            const models = [...new Set(rows.filter(r => r.kind !== 'kext').map(r => String(r.model)))].sort();
+            let body =
+              `${MARKER}\n` +
+              (isRelease ? `> [!CAUTION]\n> **Release \`${esc(tag)}\` is affected.** The Macs below may have no audio with it.\n\n` : '') +
+              `Automatic report of the AppleALC check on ${where}, AppleALC ${esc(version)}, [run](${runUrl}). ` +
+              `Updated on every push to \`main\`, every release and every Monday; closed automatically once everything passes.\n\n` +
+              `<details><summary>Deutsch</summary>\n\n` +
+              `Automatischer Bericht des AppleALC-Checks auf ${where}. Unten steht jedes betroffene Modell mit dem Grund. ` +
+              `Wird bei jedem Push auf \`main\`, jedem Release und jeden Montag aktualisiert und automatisch geschlossen, sobald alles besteht.\n` +
+              (isRelease ? `\n**Release \`${esc(tag)}\` ist betroffen.**\n` : '') +
+              `</details>\n\n`;
+
+            if (fatal) {
+              body += `## ❌ The check could not run\n\n\`${esc(fatal)}\`\n\n` +
+                      `Until it runs again, nothing checks AppleALC. See the [run log](${runUrl}).\n\n`;
+            }
+            if (rows.length) {
+              body += `## ❌ AppleALC won't work on ${models.length} model(s)\n\n` +
+                      models.map(m => `\`${esc(m)}\``).join(', ') + `\n\n` +
+                      `| Model | Problem | Builds | Rule |\n|---|---|---|---|\n` +
+                      rows.slice(0, MAX).map(r => `| \`${esc(r.model)}\` | ${esc(r.message)} | ${esc(arr(r.builds).join('; '))} | \`${esc(r.rule)}\` |`).join('\n') +
+                      (rows.length > MAX ? `\n\n…and ${rows.length - MAX} more - see the [run log](${runUrl}).` : '') + `\n\n`;
+            }
+            if (result && result.cases) {
+              body += `<details><summary>Builds</summary>\n\n| Build | Checked | Problems | Couldn't check |\n|---|---|---|---|\n` +
+                      Object.entries(result.cases).map(([k, c]) => `| \`${esc(k)}\` | ${+c.checked || 0} | ${+c.problems || 0} | ${+c.errors || 0} |`).join('\n') +
+                      `\n</details>\n`;
+            }
+            if (errors.length) {
+              body += `\n<details><summary>${errors.length} build(s) couldn't be checked</summary>\n\n| Build | Model | Error |\n|---|---|---|\n` +
+                      errors.slice(0, 50).map(e => `| \`${esc(e.case)}\` | \`${esc(e.subject)}\` | ${esc(e.message)} |`).join('\n') + `\n</details>\n`;
+            }
+            body += `\n_Static check: GitHub's runners can't load kexts or play audio. It checks everything that decides whether AppleALC can work on the Mac._\n`;
+            if (body.length > 65000) body = body.slice(0, 64000) + `\n\n…truncated - see the [run log](${runUrl}).`;
+
+            if (existing) {
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, title: TITLE, body, state: 'open' });
+              if (existing.state === 'closed' || isRelease) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
+                  `⚠️ ${isRelease ? `Release \`${esc(tag)}\` is affected` : 'Back on main'} (${short}, [run](${runUrl})) - see the updated description.` });
+              }
+            } else {
+              await github.rest.issues.create({ owner, repo, title: TITLE, body });
+            }
