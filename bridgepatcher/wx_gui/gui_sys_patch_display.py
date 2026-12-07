@@ -7,6 +7,7 @@ import logging
 import threading
 
 from .. import constants
+from ..datasets.os_data import os_data
 
 from ..sys_patch.patchsets import (
     HardwarePatchsetDetection,
@@ -342,8 +343,22 @@ class SysPatchDisplayFrame(wx.Frame):
             patch_label.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
             patch_label.Centre(wx.HORIZONTAL)
 
+        if (
+            self.constants.detected_os >= os_data.tahoe.value
+            and getattr(self.constants.computer, "t1_chip", False)
+            and not utilities.t1_tahoe_kexts_loaded()
+        ):
+            patch_label = wx.StaticText(
+                frame,
+                label="T1 Touch ID off (native keystore)\nEnable in OpenCore > Extras",
+                pos=(-1, patch_label.GetPosition().y + 25),
+                style=wx.ALIGN_CENTER_HORIZONTAL,
+            )
+            patch_label.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_NORMAL))
+            patch_label.Centre(wx.HORIZONTAL)
+
         # Button: Start Root Patching
-        start_button = wx.Button(frame, label="Start Root Patching", pos=(10, patch_label.GetPosition().y + 25), size=(170, 30))
+        start_button = wx.Button(frame, label="Start Root Patching", pos=(10, patch_label.GetPosition().y + patch_label.GetSize().height + 10), size=(170, 30))
         start_button.Bind(wx.EVT_BUTTON, lambda event: self.on_start_root_patching(patches))
         start_button.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
         start_button.Centre(wx.HORIZONTAL)
@@ -399,7 +414,16 @@ class SysPatchDisplayFrame(wx.Frame):
 
 
     def on_start_root_patching(self, patches: dict):
-        t1_status = "DETECTED" if getattr(self.constants.computer, 't1_chip', False) else "NOT DETECTED"
+        if getattr(self.constants.computer, "t1_chip", False):
+            if self.constants.detected_os >= os_data.tahoe.value:
+                if utilities.t1_tahoe_kexts_loaded():
+                    t1_status = "DETECTED (Touch ID enabled)"
+                else:
+                    t1_status = "DETECTED (native keystore, Touch ID off - OpenCore > Extras)"
+            else:
+                t1_status = "DETECTED"
+        else:
+            t1_status = "NOT DETECTED"
 
         gpu_status = "NOT DETECTED"
         if getattr(self.constants.computer, 'dgpu', None):
