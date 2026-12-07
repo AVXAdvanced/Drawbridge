@@ -187,7 +187,7 @@ class CatalogProducts:
                 did_find_latest = True
 
             supported_versions.append(version)
-            if len(supported_versions) == 4:
+            if len(supported_versions) == 3:
                 break
 
         supported_versions = supported_versions[::-1]
