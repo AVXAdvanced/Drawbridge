@@ -4,9 +4,14 @@ name: Publish SHA256SUMS
 # and uploads it back to that same release - unattended.
 #
 # GitHub fires no event when an asset is uploaded, only when the release itself is
-# published or edited. So this runs on two paths:
-#   1. release events, then waits for the asset list to stop growing before hashing
-#   2. a cron sweep that backfills any recent release still missing SHA256SUMS,
+# published or edited. So this runs on these paths:
+#   1. when "CI - Build BridgePatcher" (build-release.yml) finishes a release build.
+#      That build is started by the same "published" event and uploads the packages,
+#      so the release events themselves fire long before the packages exist (the build
+#      waits for its gate and a macOS runner first) and aren't used for publishing.
+#   2. release "edited" events, so edited release notes get their checksums back. The
+#      asset list must still stop growing before hashing starts.
+#   3. a cron sweep that backfills any recent release still missing SHA256SUMS,
 #      which covers uploads that arrive long after the release went live
 #
 # Hashing only starts once the installer, BridgePatcher.pkg, is attached. The
@@ -40,8 +45,11 @@ on:
   push:
     branches: [main]
     paths: [.github/workflows/sha256sums.yml, .github/scripts/record_checksums.py]
+  workflow_run:
+    workflows: ["CI - Build BridgePatcher"]
+    types: [completed]
   release:
-    types: [published, released, prereleased, edited]
+    types: [edited]
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
@@ -54,14 +62,22 @@ on:
 permissions:
   contents: write
 
+# Runs after a non-release build skip every job; they get a group of their own so they
+# can't replace a pending run of another group.
 concurrency:
-  group: sha256sums-${{ github.event.release.tag_name || inputs.tag || 'scan' }}
+  group: sha256sums-${{ github.event.release.tag_name || (github.event_name == 'workflow_run' && (github.event.workflow_run.event == 'release' && github.event.workflow_run.head_branch || format('build-{0}', github.run_id))) || inputs.tag || 'scan' }}
   cancel-in-progress: false
 
 jobs:
   sha256sums:
-    # On push only the all-releases job runs (no downloads needed).
-    if: github.event_name != 'push'
+    # On push only the all-releases job runs (no downloads needed). After a build, only
+    # a successful release build has uploaded packages to hash; a failed one takes the
+    # release down (build-release.yml).
+    if: >-
+      github.event_name != 'push' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'release' &&
+        github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -93,10 +109,12 @@ jobs:
       - name: Determine target releases
         env:
           EVENT_TAG: ${{ github.event.release.tag_name }}
+          # For a run started by a release event, head_branch is the release's tag.
+          BUILD_TAG: ${{ github.event.workflow_run.head_branch }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${EVENT_TAG:-${INPUT_TAG:-}}"
+          TAG="${EVENT_TAG:-${BUILD_TAG:-${INPUT_TAG:-}}}"
           if [ -n "$TAG" ]; then
             printf '%s\n' "$TAG" > tags.txt
           else
