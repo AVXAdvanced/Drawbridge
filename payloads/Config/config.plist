@@ -289,6 +289,30 @@
                     <key>Skip</key>
                     <integer>0</integer>
                 </dict>
+                <dict>
+                    <key>Arch</key>
+                    <string>x86_64</string>
+                    <key>Comment</key>
+                    <string>Redirect T2 ARV root-hash manifest to x86legacyap</string>
+                    <key>Count</key>
+                    <integer>1</integer>
+                    <key>Enabled</key>
+                    <false/>
+                    <key>Find</key>
+                    <data>TIny/1BISInHSIXAD4gAAAAASIM9AAAAAAAPhA==</data>
+                    <key>Identifier</key>
+                    <string>Apple</string>
+                    <key>Limit</key>
+                    <integer>0</integer>
+                    <key>Mask</key>
+                    <data>//////////////////8AAAAA////AAAAAP///w==</data>
+                    <key>Replace</key>
+                    <data>/EiLfCQgSLh4ODZsZWdhY0iruHlhcACrMf8PhA==</data>
+                    <key>ReplaceMask</key>
+                    <data></data>
+                    <key>Skip</key>
+                    <integer>0</integer>
+                </dict>
             </array>
             <key>Quirks</key>
             <dict>
@@ -2651,6 +2675,36 @@
                     <data>/w0AAAAAkJCQkJB1AA==</data>
                     <key>ReplaceMask</key>
                     <data>//8AAAAA////////AA==</data>
+                    <key>Skip</key>
+                    <integer>0</integer>
+                </dict>
+                <dict>
+                    <key>Arch</key>
+                    <string>x86_64</string>
+                    <key>Base</key>
+                    <string></string>
+                    <key>Comment</key>
+                    <string>Disable broken AppleImage4 hooks in T2TahoeFixup 1.0.26</string>
+                    <key>Count</key>
+                    <integer>1</integer>
+                    <key>Enabled</key>
+                    <false/>
+                    <key>Find</key>
+                    <data>TDk1AAAAAA+FTgEAAEiNFQAAAABIid9MifY=</data>
+                    <key>Identifier</key>
+                    <string>org.t2tahoefixup.T2TahoeFixup</string>
+                    <key>Limit</key>
+                    <integer>0</integer>
+                    <key>Mask</key>
+                    <data>////AAAAAP///////////wAAAAD///////8=</data>
+                    <key>MaxKernel</key>
+                    <string></string>
+                    <key>MinKernel</key>
+                    <string>25.0.0</string>
+                    <key>Replace</key>
+                    <data>AAAAAAAAAJDpAAAAAAAAAAAAAAAAAAAAAAA=</data>
+                    <key>ReplaceMask</key>
+                    <data>AAAAAAAAAP//AAAAAAAAAAAAAAAAAAAAAAA=</data>
                     <key>Skip</key>
                     <integer>0</integer>
                 </dict>

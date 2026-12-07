@@ -111,6 +111,8 @@ class BuildSMBIOS:
             })
             if "ProtocolOverrides" in self.config.get("UEFI", {}):
                 self.config["UEFI"]["ProtocolOverrides"]["DataHub"] = False
+            if "Quirks" in self.config.get("Kernel", {}):
+                self.config["Kernel"]["Quirks"]["CustomSMBIOSGuid"] = False
             return
 
         spoofed_model = self.model
@@ -149,12 +151,16 @@ class BuildSMBIOS:
             self.spoofed_model = self.model
             self._minimal_serial_patch()
         else:
-            # T2 Macs: when serial_settings is "None", ensure we do not touch SMBIOS tables.
+            # T2 Macs: when serial_settings is "None", preserve native SMBIOS tables
+            # unless custom serial numbers are provided below.
             # Non-T2 Macs keep the template's values (SpoofVendor stays enabled), same as
             # Dortania's builder (issue #788).
             if self.model in model_array.T2Macs:
                 logging.info("- Disabling SMBIOS updates (None selected)")
+                self.config["PlatformInfo"]["Automatic"] = False
                 self.config["PlatformInfo"]["UpdateSMBIOS"] = False
+                self.config["PlatformInfo"]["UpdateDataHub"] = False
+                self.config["PlatformInfo"]["UpdateNVRAM"] = False
 
             # Update DataHub to resolve Lilu Race Condition
             # macOS Monterey will sometimes not present the boardIdentifier in the DeviceTree on UEFI 1.2 or older Mac,
@@ -181,6 +187,9 @@ class BuildSMBIOS:
                 self.config["PlatformInfo"]["Generic"]["SystemProductName"] = self.spoofed_model
                 self.config["NVRAM"]["Add"][constants.NVRAM_GUID][f"{constants.NVRAM_PREFIX}Spoofed-SN"] = self.constants.custom_serial_number
                 self.config["NVRAM"]["Add"][constants.NVRAM_GUID][f"{constants.NVRAM_PREFIX}Spoofed-MLB"] = self.constants.custom_board_serial_number
+
+        if self.config["PlatformInfo"].get("UpdateSMBIOSMode") == "Custom":
+            self.config["Kernel"]["Quirks"]["CustomSMBIOSGuid"] = bool(self.config["PlatformInfo"].get("UpdateSMBIOS"))
 
         # On T2 Macs, preserve authentic PlatformInfo without overriding
         if self.model in model_array.T2Macs:
@@ -283,7 +292,8 @@ class BuildSMBIOS:
         self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["run-efi-updater"] = "No"
         self.config["PlatformInfo"]["SMBIOS"]["BIOSVersion"] = "9999.999.999.999.999"
 
-        # Update tables
+        # Minimal populates manual SMBIOS/DataHub/PlatformNVRAM tables, so Automatic must stay off
+        self.config["PlatformInfo"]["Automatic"] = False
         self.config["PlatformInfo"]["UpdateNVRAM"] = True
         self.config["PlatformInfo"]["UpdateSMBIOS"] = True
         self.config["PlatformInfo"]["UpdateDataHub"] = True

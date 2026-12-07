@@ -347,6 +347,22 @@ class BuildSecurity:
                     logging.info("- Set SIP to allow unauthenticated root on T2 for macOS Tahoe (03080000)")
                     self._set_nvram_value(APPLE_NVRAM_UUID, "csr-active-config", binascii.unhexlify("03080000"), overwrite=True)
 
+                    if is_unsupported_t2_mac(self.model):
+                        # macOS Tahoe dropped per-model OS.dmg.root_hash.<model>ap.im4m
+                        # manifests for 2018-2019 T2 Macs (e.g. j174ap on Macmini8,1).
+                        # boot.efi's SBGMFNS reads the real T2 HardwareModel UEFI variable
+                        # and fails EB.RH.LRH with Err(0xE), leaving gARV_payload_bytes NULL
+                        # and panicking apfs_vfsop_mount with Need authenticator (81).
+                        # Redirecting SBGMFNS to x86legacyap loads OS.dmg.root_hash.x86legacyap.im4m,
+                        # which AppleImage4's __chip_x86_ap_void validates natively under
+                        # AppleSecureBootPolicy = 0 (No Security).
+                        logging.info("- Redirecting T2 ARV root-hash manifest lookup to x86legacyap")
+                        support.BuildSupport(self.model, self.constants, self.config).get_item_by_kv(
+                            self.config["Booter"]["Patch"],
+                            "Comment",
+                            "Redirect T2 ARV root-hash manifest to x86legacyap",
+                        )["Enabled"] = True
+
                     # T2TahoeFixup (replaces SpoofVMM) needs no boot-args: it detects the
                     # T2 Macs Apple dropped from Tahoe by their bridge board itself, keeps
                     # the native board-id and only reports the J214kAP bridge-model /
