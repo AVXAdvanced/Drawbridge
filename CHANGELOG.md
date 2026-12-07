@@ -1,4 +1,7 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000005.8 - 4.0.0 alpha 20.5.8
+This update changes the user agent across the entire app except for AppleDB to Edge-like user agent to improve download speeds and reliability.
+
 ## 4.0.0.2000005.7 - 4.0.0 alpha 20.5.7
 This release fixes a kernel panic that stopped T2 Macs no longer supported by macOS 26 Tahoe from booting it, fixes OpenCore's SMBIOS settings on T2 Macs, and fixes audio root patches on older Macs. All fixes in this release are by [cook0001](https://github.com/cook0001).
 
