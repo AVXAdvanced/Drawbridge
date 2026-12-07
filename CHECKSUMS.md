@@ -54,6 +54,16 @@ d599527cfae93ff5a9010c8e7b9f38f8a8cb70950715850b5069752034fb4f4a  BridgePatcher.
 60d1478c85159f3b870f3026310a0ab51ce11707884fe683626ea7a8f69ee3c4  BridgePatcher.pkg.sigstore.json
 ```
 
+> [!WARNING]
+> Changed after its checksum was first recorded, recorded 2026-12-07 21:51 EET (UTC+2). The first checksum of each file is the one listed above.
+
+```
+013a61ceb593d378640930716b72b417439e8ddd4c9393181dc24baeb80a7218  AutoPkg-Assets.pkg
+3dd7954807ff7b1f22e2c58d06c7629677b8c2f7d72152256ff7ada4770723e9  BridgePatcher-Uninstaller.pkg
+97ecddc68e8999ce3185f6413b9e64dbaedf160ff90e3ec6a65b210d54bddea6  BridgePatcher.pkg
+622494c64b75d649dba3c2764522e204a7df4e695fc8119583a718b4196bfd20  BridgePatcher.pkg.sigstore.json
+```
+
 <!-- release: 4.0.0.2000005.7 -->
 ## 4.0.0.2000005.7
 
