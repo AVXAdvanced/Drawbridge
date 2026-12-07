@@ -2,6 +2,7 @@
 modern_audio.py: Modern Audio patch set for macOS 26
 """
 
+from .legacy_audio import LegacyAudio
 from ..base import BaseHardware, HardwareVariant
 
 from ...base import PatchType
@@ -30,6 +31,13 @@ class ModernAudio(BaseHardware):
         model_data = smbios_data.smbios_dictionary.get(self._computer.real_model)
         if model_data is None or model_data.get("SecureBootModel", "Default") is not None:
             return False
+        if self._xnu_major >= os_data.tahoe.value:
+            # Legacy Audio installs its own AppleHDA.kext (10.11.6 on iMac7,1/8,1 or
+            # 10.13.6 on pre-2012 Macs without AppleALC). Offering Modern Audio too
+            # would overwrite AppleHDA with 26.0 Beta 1 and leave a mixed audio stack.
+            legacy_audio = LegacyAudio(self._xnu_major, self._xnu_minor, self._os_build, self._constants)
+            if legacy_audio.present() and not legacy_audio.native_os():
+                return False
         # iMac (2019) only: SimpleHDA (injected from the EFI, see
         # BuildGraphicsAudio._simplehda_handling()) already restores AppleHDA, so
         # installing it on the system volume too would load the stack twice
