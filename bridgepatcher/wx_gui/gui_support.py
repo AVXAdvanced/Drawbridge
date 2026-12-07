@@ -28,7 +28,7 @@ from ..datasets import (
     smbios_data
 )
 
-from ..support import utilities
+from ..support import utilities, network_handler
 
 
 def update_dock_icon(global_constants: constants.Constants) -> None:
@@ -101,6 +101,10 @@ class ChatGPTWebView(wx.Frame):
             self.SetSize(clamped_size)
 
         self.browser = wx.html2.WebView.New(self)
+        # Safari's user agent, set before the first page loads: the web view is WebKit, and
+        # Google refuses to sign in a WebKit view that claims to be Edge
+        if not self.browser.SetUserAgent(network_handler.SAFARI_USER_AGENT):
+            logging.warning("- Could not set the ChatGPT window's user agent, using the web view's default")
         self.browser.LoadURL(url)
 
         self.Bind(wx.EVT_CLOSE, self.on_close)
