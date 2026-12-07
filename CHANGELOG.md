@@ -1,4 +1,7 @@
 # BridgePatcher changelog / BridgePatcher-Änderungsprotokoll
+## 4.0.0.2000006 - 4.0.0 alpha 20.6
+This release fixes a bug where Ask ChatGPT could not open external links - this is fixed by opening external links in the default web browser instead
+
 ## 4.0.0.2000005.9 - 4.0.0 alpha 20.5.9
 This release fixes a bug where ChatGPT may not parse properly pure WebKit user agents properly by switching to a Safari user agent.
 
