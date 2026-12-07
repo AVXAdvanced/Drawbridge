@@ -39,6 +39,7 @@ from bridgepatcher.support import (
     utilities,
 )
 from bridgepatcher.datasets import os_data
+from bridgepatcher.sucatalog import products_appledb
 
 
 _DEFAULT_PATH: str = "/Volumes/macOS Installers"
@@ -419,7 +420,10 @@ class InstallerBackup:
 
         print(f"APPLEDB: Getting installers for variant: {variant}")
 
-        apple_db = network_handler.NetworkUtilities().get("https://api.appledb.dev/main.json")
+        apple_db = network_handler.NetworkUtilities().get(
+            "https://api.appledb.dev/main.json",
+            headers={"User-Agent": products_appledb.APPLEDB_USER_AGENT}
+        )
         if apple_db is None:
             return installers
 
