@@ -1,39 +1,26 @@
 <div align="center">
-  <h1>BridgePatcher</h1>
-  <p><b>Developed & Maintained by <a href="https://github.com/albert-steinhof">albert-steinhof (Albert Steinhof)</a> in the <a href="https://github.com/bridgepatcher">bridgepatcher</a> organization, with community contributions</b></p>
+  <h1>Drawbridge</h1>
+  <p><b>Developed & Maintained by <a href="https://github.com/AVXAdvanced">AVX_Advanced (AVXAdvanced)</a> as a fork of <a href="https://github.com/Drawbridge/Drawbridge">Drawbridge</a></b></p>
   <p><i>Restoring full graphics acceleration, Broadcom Wi-Fi, audio routing, and also T1/T2 security chip on macOS 26 Tahoe & macOS 15 Sequoia</i></p>
 </div>
 
 ---
 
 > [!CAUTION]
-> **BridgePatcher is an independent community project based on Dortania's OpenCore Legacy
-> Patcher and is not affiliated with, maintained by, or endorsed by Dortania. Authentic releases are
+> **Drawbridge is an independent community project based on Dortania's OpenCore Legacy
+> Patcher & Albert Steinhof's BridgePatcher and is not affiliated with, maintained by, or endorsed by Dortania or Albert Steinhof. Authentic releases are
 > exclusively published on GitHub:
-> [github.com/bridgepatcher/BridgePatcher/releases](https://github.com/bridgepatcher/BridgePatcher/releases).**
-> Websites that present BridgePatcher as an official Dortania product, or offer it for
-> download anywhere else, are not ours — don't download from them. BridgePatcher was
-> formerly called OpenCore Legacy Patcher T2 (OCLP-T2): repositories and websites that
-> still use that name are not ours either and may contain malware.
+> [github.com/Drawbridge/Drawbridge/releases](https://github.com/AVXAdvanced/Drawbridge/releases).**
+> Websites that present Drawbridge as an official Dortania or BridgePatcher product, or offer it for
+> download anywhere else, are not ours — don't download from them. 
 
-> [!CAUTION]
-> **Warnung!**
-> **BridgePatcher ist ein unabhängiges Community-Projekt auf Basis von Dortanias OpenCore Legacy
-> Patcher und steht in keiner
-> Verbindung zu Dortania, wird nicht von Dortania betreut oder unterstützt. Echte
-> Releases gibt es ausschließlich auf GitHub.** Seiten, die BridgePatcher als offizielles
-> Dortania-Produkt ausgeben oder woanders zum Herunterladen anbieten, gehören nicht zu
-> diesem Projekt - bitte von solchen Seiten nichts herunterladen. BridgePatcher hieß
-> früher OpenCore Legacy Patcher T2 (OCLP-T2): Repositorys und Seiten, die noch diesen
-> Namen verwenden, gehören ebenfalls nicht zu uns und können Malware enthalten.
-
-> **Not an official Dortania project.** Please don't report BridgePatcher issues to Dortania.
+> **Not an official Dortania or BridgePatcher project.** Please don't report Drawbridge issues to Dortania or BridgePatcher.
 >
-> This product includes software developed by Dortania and OpenCore Legacy
-> Patcher contributors. See [LICENSE.txt](LICENSE.txt).
+> This product includes software developed by Dortania, OpenCore Legacy
+> Patcher contributors, Albert Steinhof, and BridgePatcher contributers. See [LICENSE.txt](LICENSE.txt).
 
 ### 👑 Authorship & Contributions
-BridgePatcher is led by **albert-steinhof (Albert Steinhof)**. It is built on [Dortania's OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher) and on [Acidanthera's](https://github.com/acidanthera) OpenCorePkg, Lilu and kexts. On top of that, BridgePatcher and its contributors engineered the solutions that make macOS 26 Tahoe usable on legacy and T1/T2 hardware. Who did what is listed under [Credits](#credits):
+Drawbridge is led by **AVX_Advanced (AVXAdvanced)**. It is built on [Dortania's OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher), [Acidanthera's](https://github.com/acidanthera), and [BridgePatcher](https://github.com/BridgePatcher/BridgePatcher), OpenCorePkg, Lilu and kexts. On top of that, Drawbridge and its contributors engineered the solutions that make macOS 26 Tahoe usable on legacy and T1/T2 hardware. Who did what is listed under [Credits](#credits):
 
 ---
 
@@ -46,7 +33,7 @@ Security researchers can report vulnerabilities in the app via GitHub Security a
 
 ## T2 Mac Support
 
-> **💡 Recommended Download**: Always download pre-compiled releases directly from [Releases](https://github.com/bridgepatcher/BridgePatcher/releases) for maximum stability, bundled payloads, and proper packaging.
+> **💡 Recommended Download**: Always download pre-compiled releases directly from [Releases](https://github.com/Drawbridge/Drawbridge/releases) for maximum stability, bundled payloads, and proper packaging.
 
 > **🚧 Not ready for general use**
 
@@ -61,7 +48,7 @@ Security researchers can report vulnerabilities in the app via GitHub Security a
 
 Our goal of this project is to add support for T2 Macs so unsupported T2 Macs can boot into Tahoe. This project does run also on non-T2 Macs and we're committing to improve macOS 26 Tahoe compatability even on non-T2 Macs.
 
-Noteworthy features of BridgePatcher:
+Noteworthy features of Drawbridge:
 
 * Support for macOS Monterey, Ventura, Sonoma, Sequoia and Tahoe.
 * Native Over the Air (OTA) System Updates
@@ -81,7 +68,7 @@ Note: Only clean-installs and upgrades are supported. Here's an exception: if yo
 
 * You can, however, reinstall macOS with this patcher and retain your original data
 
-Note 2: Currently, BridgePatcher officially supports patching to run macOS Monterey through Tahoe installs. For older OSes, OpenCore may function; however, support is currently not provided from Albert Steinhof.
+Note 2: Currently, Drawbridge officially supports patching to run macOS Monterey through Tahoe installs. For older OSes, OpenCore may function; however, support is currently not provided from Albert Steinhof.
 
 * For Big Sur support, use [Dortania's OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher)
 * For macOS Sierra, High Sierra, Mojave and Catalina support, we recommend the use of [dosdude1's patchers](http://dosdude1.com)
@@ -90,11 +77,11 @@ Note 2: Currently, BridgePatcher officially supports patching to run macOS Monte
 
 To start using the project, please see our in-depth guide:
 
-* [BridgePatcher Guide](https://bridgepatcher.github.io/)
+* [Drawbridge Guide](https://Drawbridge.github.io/)
 
 ## Support
 
-This project is offered on an AS-IS basis, and we do not guarantee support for any issues that may arise. Community support for this independent project is provided through [GitHub Discussions](https://github.com/bridgepatcher/BridgePatcher/discussions).
+This project is offered on an AS-IS basis, and we do not guarantee support for any issues that may arise. Community support for this independent project is provided through [GitHub Discussions](https://github.com/Drawbridge/Drawbridge/discussions).
 
 ## Running from source
 
@@ -102,13 +89,13 @@ To run the project from source, see here: [Build and run from source](./SOURCE.m
 
 ## Credits
 
-BridgePatcher is based on Dortania's OpenCore Legacy Patcher, so its credits come in two parts: the
-people who built BridgePatcher on top of it, and everyone credited by Dortania for the original
-project, whose work BridgePatcher still contains. Entries marked "work on ..." are added and kept up
+Drawbridge is based on Dortania's OpenCore Legacy Patcher, so its credits come in two parts: the
+people who built Drawbridge on top of it, and everyone credited by Dortania for the original
+project, whose work Drawbridge still contains. Entries marked "work on ..." are added and kept up
 to date automatically from the commit history on main (see `.github/scripts/credit_autofix.py`);
 reword them freely.
 
-### BridgePatcher
+### Drawbridge
 
 * [nxvid](https://github.com/nxvid/OpenCore-Legacy-Patcher-T2/)
     * for documenting and fixing an issue where sbvmm might not have been injected on T2 Macs
@@ -138,7 +125,7 @@ reword them freely.
     * for fixing framebuffer issues and boot args
     * testing and troubleshooting
 * [Albert Steinhof](https://github.com/albert-steinhof/) and [Albert Robert Schumann](https://github.com/albert-robert-schumann)
-    * Main author of BridgePatcher
+    * Main author of Drawbridge
     * Adding support for unsupported T2 Macs
     * Help troubleshooting, determining fixes, fixing security vulnerabilities and writing patches
 * [pyquick](https://github.com/pyquick) and [hackdoc](https://github.com/hackdoc)
@@ -152,7 +139,7 @@ reword them freely.
 * [kodeaqua](https://github.com/kodeaqua)
     * for research on MacBook Air 2018-2019 hardware to fix boot issues
 * [GUTY345](https://github.com/GUTY345)
-    * for fixing a bug in BridgePatcher where USB-Map.plist's syntax was invalid and SMBIOS spoofing bug that prevented SMBIOS spoofing from working properly on T2 Macs
+    * for fixing a bug in Drawbridge where USB-Map.plist's syntax was invalid and SMBIOS spoofing bug that prevented SMBIOS spoofing from working properly on T2 Macs
     * fix graphics accelaration on Intel UHD Graphics 630 on unsupported T2 Macs
     * fix your Mac is not supported by macOS 26 Tahoe
     * fix Unsupported Mantissa speed kernel panics on T2 MacBooks
@@ -167,10 +154,10 @@ reword them freely.
 
 ### Dortania's OpenCore Legacy Patcher
 
-Credited in [Dortania's OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher#credits), which BridgePatcher is based on:
+Credited in [Dortania's OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher#credits), which Drawbridge is based on:
 
 * [Dortania](https://github.com/dortania)
-    * [OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher), the project BridgePatcher is based on, as well as PatcherSupportPkg and MetallibSupportPkg
+    * [OpenCore Legacy Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher), the project Drawbridge is based on, as well as PatcherSupportPkg and MetallibSupportPkg
 * [Acidanthera](https://github.com/Acidanthera)
     * OpenCorePkg, as well as many of the core kexts and tools
 * [DhinakG](https://github.com/DhinakG)
