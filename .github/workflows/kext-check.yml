@@ -1,0 +1,293 @@
+name: Kext bugs and vulnerabilities
+
+# Tests every kext BridgePatcher ships (payloads/Kexts, inside the zips and loose
+# .kext folders) for bugs that stop it from loading on a real Mac and for
+# vulnerabilities in it. .github/scripts/check_kexts.py reads each kext's
+# Info.plist and Mach-O executable; nothing is extracted, loaded or run.
+#
+#   Errors (fail the PR): incomplete bundle, damaged executable, no x86_64 code
+#   or only x86_64h (Haswell+), code without OSBundleLibraries, a dependency
+#   (Lilu, ...) no shipped kext provides at a compatible version, code calling a
+#   symbol the bundled dependency doesn't export, using a bundled kext without
+#   declaring it, a MinKernel in config.plist older than the KPIs the kext
+#   needs, writable+executable segments.
+#   Warnings: IOClass not in the binary, unparseable version, DEBUG/RELEASE zips
+#   that differ, no MinKernel for a kext that needs a newer kernel, no stack
+#   protector, strcpy/strcat/sprintf/vsprintf, IOUserClients.
+#   No stack protector, strcpy & co. and IOUserClients can only be fixed in the
+#   source, so they're only reported for kexts licenses/kexts.json lists as open
+#   source or as BridgePatcher's own ("own": true), not for Apple's or other
+#   closed-source kexts.
+# See the script for every rule and what it means on a Mac.
+#
+# Static check: GitHub's runners can't load kexts. Dependencies on Apple's own
+# kexts and the kernel (com.apple.*) need a KDK and aren't checked. Malware and
+# archive tricks are the malware scanners' job (kext_scan.js), licences the
+# kext licence check's, injection order in the EFI the boot panic check's.
+#
+# Pull requests:
+#   pull_request_target like the kext licence check: the check script comes from
+#   the base branch, the PR's payloads/Kexts is only read, never executed. Only
+#   findings the PR adds fail it. The PR comment lists them, what the PR fixes,
+#   and every problem still on the base branch (main) - each group with what the
+#   bug or vulnerability is and how to fix it. Posted as one comment, updated on
+#   every push, on every PR while main or the PR has a finding (and on PRs that
+#   change the kexts); once nothing is left, an earlier comment becomes ✅.
+#   Kext update PRs opened by update-kexts.yml with GITHUB_TOKEN don't start
+#   this by themselves (close and reopen them, or set up its bot app).
+#
+# Outside pull requests (push to main, releases, manual):
+#   The result is kept in one tracking issue ("Kext check: bugs and
+#   vulnerabilities in the bundled kexts on main"), opened when there is any
+#   finding - errors and warnings - updated on every run and closed once
+#   nothing is left. A check that can't run at all is reported too.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths:
+      - "payloads/Kexts/**"
+      - "payloads/Config/config.plist"
+      - ".github/scripts/check_kexts.py"
+      - ".github/workflows/kext-check.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kext-check-${{ github.event.pull_request.number || ((github.ref == 'refs/heads/main' || github.ref_type == 'tag') && github.ref) || 'other-branches' }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      rc: ${{ steps.check.outputs.rc }}
+    steps:
+      # On pull_request_target this checks out the BASE branch, never the PR head.
+      - name: Checkout (trusted base code)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Fetch the PR's kexts (read only)
+        if: github.event_name == 'pull_request_target'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth 1 origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head"
+          mkdir pr "$RUNNER_TEMP/kext-check"
+          # git archive writes plain files and directories; nothing from the PR is executed
+          paths=""
+          for p in payloads/Kexts payloads/Config/config.plist; do
+            if git cat-file -e "origin/pr-head:$p" 2>/dev/null; then paths="$paths $p"; fi
+          done
+          if [ -n "$paths" ]; then
+            # shellcheck disable=SC2086
+            git archive --format=tar origin/pr-head -- $paths | tar -x -C pr
+          fi
+          # Comparing the two trees needs no history, only both commits
+          if ! git diff --quiet "$BASE_SHA" origin/pr-head -- payloads/Kexts payloads/Config/config.plist; then
+            echo "This PR changes the kexts or their kernel ranges"
+            touch "$RUNNER_TEMP/kext-check/kexts-changed"
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Check the kexts
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set +e
+          out="$RUNNER_TEMP/kext-check"
+          mkdir -p "$out"
+          script=".github/scripts/check_kexts.py"
+          if [ ! -f "$script" ]; then
+            # The base branch doesn't have the check yet (e.g. the PR that adds it)
+            echo "::notice::$script doesn't exist on the base branch yet - nothing to check"
+            echo "skipped" > "$out/skipped"
+            echo "rc=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = "pull_request_target" ]; then
+            python3 -I "$script" --root pr --baseline . \
+              --json "$out/result.json" --summary "$out/summary.md"
+          else
+            python3 -I "$script" --root . \
+              --json "$out/result.json" --summary "$out/summary.md" --issue "$out/issue.md"
+          fi
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          [ -f "$out/summary.md" ] && cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kext-check-result
+          path: ${{ runner.temp }}/kext-check/
+          retention-days: 1
+          if-no-files-found: ignore
+
+      - name: Fail on new errors
+        if: steps.check.outputs.rc != '0'
+        env:
+          RC: ${{ steps.check.outputs.rc }}
+        run: |
+          if [ "$RC" = "2" ]; then
+            echo "::error::The kext check could not run - see the log above"
+          else
+            echo "::error::Kexts that can't load on a real Mac or open a security hole - see the summary"
+          fi
+          exit 1
+
+  # PR comment: the result (from the base branch's script) is read as data, never run
+  comment:
+    needs: check
+    if: always() && github.event_name == 'pull_request_target' && needs.check.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: kext-check-result
+          path: ${{ runner.temp }}/result
+
+      - name: Comment on the PR
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const MARKER = '<!-- kext-check-bot -->';
+            const { owner, repo } = context.repo;
+            const number = context.payload.pull_request.number;
+            const dir = `${process.env.RUNNER_TEMP}/result`;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            if (fs.existsSync(`${dir}/skipped`)) return;
+
+            let result = null, summary = '';
+            try { result = JSON.parse(fs.readFileSync(`${dir}/result.json`, 'utf8')); } catch {}
+            try { summary = fs.readFileSync(`${dir}/summary.md`, 'utf8'); } catch {}
+            const findings = result && Array.isArray(result.findings) ? result.findings : [];
+            const changed = findings.some(f => f && f.new === true) || (result && Array.isArray(result.fixed) && result.fixed.length > 0);
+            const touchesKexts = fs.existsSync(`${dir}/kexts-changed`);
+
+            // Only our own comment - anybody can paste the marker into a comment
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const existing = comments.find(c => c.user && c.user.type === 'Bot' && c.user.login === 'github-actions[bot]' && c.body && c.body.includes(MARKER));
+
+            let body;
+            if (!result || (result.fatal && !result.kexts)) {
+              body = `${MARKER}\n## Kext bugs and vulnerabilities\n\n❌ The check could not run - see the [run log](${runUrl}).\n\n❌ Der Check konnte nicht laufen.`;
+            } else if (!findings.length && !changed && !result.fatal && !touchesKexts) {
+              // Neither main nor the PR has a finding: only turn an earlier comment into ✅
+              if (!existing) return;
+              body = `${MARKER}\n## Kext bugs and vulnerabilities\n\n✅ The kext check finds nothing in this PR or on \`main\` anymore ([run](${runUrl})).\n\n✅ Der Kext-Check findet weder in diesem PR noch auf \`main\` etwas.`;
+            } else {
+              body = `${MARKER}\n${summary}\n\n[Run](${runUrl}) · static check of Info.plist and Mach-O, no kext was loaded.`;
+            }
+            if (body.length > 65000) body = body.slice(0, 64000) + `\n\n…truncated - see the [run log](${runUrl}).`;
+            if (existing) await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+
+  # Outside PRs: keep the result in one tracking issue (main and releases only)
+  report:
+    needs: check
+    if: >-
+      always() && needs.check.result != 'cancelled' && github.event_name != 'pull_request_target' &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'release')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: kext-check-result
+          path: ${{ runner.temp }}/result
+
+      - name: Update tracking issue
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const MARKER = '<!-- kext-check-main-report -->';
+            const TITLE = 'Kext check: bugs and vulnerabilities in the bundled kexts on main';
+            const { owner, repo } = context.repo;
+            const dir = `${process.env.RUNNER_TEMP}/result`;
+            const short = context.sha.slice(0, 7);
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const isRelease = context.eventName === 'release';
+            const tag = isRelease ? context.payload.release.tag_name : null;
+            const where = isRelease ? `release \`${tag}\` (${short})` : `\`main\` (at ${short})`;
+            if (fs.existsSync(`${dir}/skipped`)) return;
+
+            let result = null, findings = '';
+            try { result = JSON.parse(fs.readFileSync(`${dir}/result.json`, 'utf8')); } catch {}
+            try { findings = fs.readFileSync(`${dir}/issue.md`, 'utf8'); } catch {}
+            const list = result && Array.isArray(result.findings) ? result.findings : [];
+            const errors = list.filter(f => f && f.severity === 'error').length;
+            const warnings = list.length - errors;
+            const fatal = !result ? 'no result was produced' : (result.fatal || null);
+            const couldNotRun = !result || (result.fatal && !result.kexts);
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'all', creator: 'github-actions[bot]', per_page: 100 });
+            const ours = issues.filter(i => !i.pull_request && i.body && i.body.includes(MARKER));
+            const existing = ours.find(i => i.state === 'open') || ours[0];
+
+            if (!fatal && !list.length) {
+              if (existing && existing.state === 'open') {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
+                  `✅ ${where}: the kext check finds nothing in the bundled kexts anymore ([run](${runUrl})). Closing.\n\n` +
+                  `✅ ${where}: Der Kext-Check findet in den ausgelieferten Kexts nichts mehr. Wird geschlossen.` });
+                await github.rest.issues.update({ owner, repo, issue_number: existing.number, state: 'closed', state_reason: 'completed' });
+              }
+              return;
+            }
+
+            let body =
+              `${MARKER}\n` +
+              (isRelease && errors ? `> [!CAUTION]\n> **Release \`${tag}\` ships these kexts.** Consider pulling it or marking it as broken.\n\n` : '') +
+              `Automatic report of the kext check on ${where}, [run](${runUrl}). Updated on every push to \`main\` that touches ` +
+              `\`payloads/Kexts\` and on every release; closed automatically once nothing below is left.\n\n` +
+              `**What is tested:** every kext in \`payloads/Kexts\` - its Info.plist and Mach-O executable are read (nothing is loaded) ` +
+              `for bugs that stop it from loading on a real Mac and for vulnerabilities in it. **${errors} error(s)** (the kext can't load on ` +
+              `some Macs, or a security hole), **${warnings} warning(s)** (likely bugs or risky code to fix or review).\n\n` +
+              `<details><summary>Deutsch</summary>\n\nAutomatischer Bericht des Kext-Checks auf ${where}. Jede Kext in \`payloads/Kexts\` ` +
+              `wird statisch gelesen (Info.plist und Mach-O, nichts wird geladen): Fehler, durch die sie auf einem echten Mac nicht lädt, ` +
+              `und Schwachstellen in ihr. Wird automatisch geschlossen, sobald nichts mehr übrig ist.\n</details>\n\n`;
+            if (couldNotRun) {
+              body += `## ❌ The check could not run\n\n\`${String(fatal).replace(/`/g, "'").slice(0, 500)}\`\n\n` +
+                      `Until it runs again, nothing tests the bundled kexts. See the [run log](${runUrl}).\n\n` +
+                      `Der Check konnte nicht laufen - bis er wieder läuft, testet nichts die ausgelieferten Kexts.\n`;
+            }
+            body += findings;
+            if (body.length > 65000) body = body.slice(0, 64000) + `\n\n…truncated - see the [run log](${runUrl}).`;
+
+            if (existing) {
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, title: TITLE, body, state: 'open' });
+              if (existing.state === 'closed' || isRelease) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
+                  `⚠️ ${isRelease ? `Release \`${tag}\` is affected` : 'Back on main'} (${short}, [run](${runUrl})) - see the updated description.` });
+              }
+            } else {
+              await github.rest.issues.create({ owner, repo, title: TITLE, body });
+            }

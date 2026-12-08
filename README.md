@@ -135,6 +135,15 @@ Credited in [BridgePatcher](https://github.com/bridgepatcher/BridgePatcher#credi
     * Main author of BridgePatcher
     * Adding support for unsupported T2 Macs
     * Help troubleshooting, determining fixes, fixing security vulnerabilities and writing patches
+    * work on the GUI: fix undefined names, CI shell check for python/zsh .command files, whitespace; fix hang/crash on Cmd+Q after installing OpenCore to disk; fix wxAssertionError in save dialogs, name build folder after target model
+    * work on CI workflows and repository automation
+    * work on the build pipeline and packaging
+    * work on documentation
+    * work on kexts: SpoofVMM, RestrictEvents, T2TahoeFixup, AppleALC, AirportBrcmFixup, Lilu
+    * work on model detection and hardware data: fix MacPro6,1 missing from AGDPSupport, causing broken graphics (yellow screen) on Tahoe; fix incomplete T2Macs list missing several real T2 Mac models; add sys and logging imports to os_probe.py
+    * work on the Privileged Helper Tool: fix PKCS#12 import failure on OpenSSL 3; add files via upload; restore executable bit on install-OpenCore-T1.command and create-signing-certificate.sh
+    * work on macOS installer handling: add Tiger definitions back; fix logging error in URL fetching; fix logger initialization and update error logging
+    * work on payload tools: restore executable bit on RSRRepair and vaulting tools; translate remaining hardcoded Italian user-facing strings to English; restore executable bit on shell tools
 * [pyquick](https://github.com/pyquick) and [hackdoc](https://github.com/hackdoc)
     * [improving support for Metallibs on macOS 26 Tahoe on unsupported non-T2 Macs](https://github.com/hackdoc/OCLP-R)
 * [stephandeutsch](https://github.com/stephandeutsch)
@@ -154,7 +163,7 @@ Credited in [BridgePatcher](https://github.com/bridgepatcher/BridgePatcher#credi
     * [SimpleHDA](https://github.com/laobamac/SimpleHDA), which restores audio on macOS 26 Tahoe for the iMac19,1 and iMac19,2 without root patching (downloaded from laobamac's releases while building OpenCore, not bundled)
 * [cook0001](https://github.com/cook0001)
     * work on the GUI: clarify T1 Touch ID status and OpenCore Extras path on macOS Tahoe
-    * work on root patching: fix Legacy Audio AppleALC detection and Tahoe Modern Audio conflict
+    * work on root patching: fix Legacy Audio AppleALC detection and Tahoe Modern Audio conflict; fix WhateverGreen kext check in patchset detection
     * work on bug fixes and improvements to the patcher
     * work on the OpenCore EFI builder and config: fix T2 PlatformInfo defaults and CustomSMBIOSGuid sync; fix ARV root mount panic (81) on dropped T2 Macs booting Tahoe; work around broken AppleImage4 hooks in T2TahoeFixup 1.0.26
 <!-- credit-autofix: new contributors are added above this line -->

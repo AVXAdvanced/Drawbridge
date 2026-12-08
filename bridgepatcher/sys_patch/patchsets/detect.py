@@ -455,7 +455,7 @@ class HardwarePatchsetDetection:
         """
         Determine if WhateverGreen.kext is missing
         """
-        return utilities.check_kext_loaded("as.vit9696.WhateverGreen") is False
+        return utilities.check_kext_loaded("as.vit9696.WhateverGreen") == ""
 
 
     @cache

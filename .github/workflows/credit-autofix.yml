@@ -44,8 +44,6 @@ jobs:
     timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
-      # Their own project: never added
-      MAINTAINERS: "albert-steinhof albert-robert-schumann albert-mueller p8bpg9zrw7-collab"
       # An entry a human wrote gets a bullet for an area once this many of the person's commits are
       # in it (entries the script wrote itself get one for every area with work, like new ones)
       MIN_AREA_COMMITS: "5"
