@@ -3,7 +3,10 @@
 project without being part of it, whatever their name, and open a tracking
 issue in this repository for each one. Forks that aren't named after the project
 are only listed when they deceive (their README sends people to downloads outside
-GitHub that their parent's doesn't), not for a mention in their description."""
+GitHub that their parent's doesn't), not for a mention in their description.
+A repository whose README says clearly that it isn't affiliated with the project
+(e.g. a tool that supports BridgePatcher or credits code from it) doesn't present
+itself as the project, so it isn't listed unless it offers downloads outside GitHub."""
 
 import base64
 import json
@@ -17,7 +20,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from typosquat_watch import (copied_commit, describe_copy, fingerprints, fold, get,
-                             request, shared_history, summary)  # noqa: E402
+                             NOT_AFFILIATED, request, shared_history, summary)  # noqa: E402
 from typosquat_sites import DOWNLOAD_EXT, UA, fetch, rdap  # noqa: E402
 
 ORIGINAL = os.environ["ORIGINAL_REPO"]
@@ -38,6 +41,7 @@ def norm(text):
 
 
 MARKERS = sorted({norm(m) for m in _list("CONTENT_MARKERS", "|")})
+
 REPO_QUERIES = _list("REPO_QUERIES", "|")
 WEB_QUERIES = _list("WEB_QUERIES", "|")
 ALLOW_REPOS = {r.lower() for r in _list("ALLOWLIST_REPOS", " ")}
@@ -72,6 +76,19 @@ def off_github_downloads(base, text):
     return sorted(hosts)
 
 
+def disclaims_project(text, originals=()):
+    """The sentence of a README saying that the repository isn't affiliated with this project, or isn't
+    official ("not affiliated with or endorsed by Dortania, BridgePatcher, or Apple"), or "". The project
+    must be named in that same sentence, so "not affiliated with Apple" doesn't count, and the sentence
+    must not come from one of the originals (README texts it may have been copied from)."""
+    copied = [norm(o) for o in originals]
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+        s = norm(sentence).strip(" *_>#-|")
+        if s and NOT_AFFILIATED.search(s) and mentions(s) and not any(s in o for o in copied):
+            return s[:200]
+    return ""
+
+
 def account_age_days(login):
     user = get(f"/users/{login}") or {}
     if not user.get("created_at"):
@@ -90,8 +107,10 @@ def readme(full):
 # ---------------------------------------------------------- GitHub repos --
 
 def scan_repos(owner, root, shas, tracked):
-    """(findings, keys of forks left out because they deceive nobody)."""
-    found, seen, harmless = [], set(), set()
+    """(findings, {key: why} of repositories left out because they deceive nobody)."""
+    found, seen, harmless = [], set(), {}
+    # Our own README's notices (e.g. about Dortania) don't count when a copy carries them
+    own_readme = readme(ORIGINAL)
     for q in REPO_QUERIES:
         _, data, _ = request("GET", f"/search/repositories?q={urllib.parse.quote(q)}&per_page=100")
         time.sleep(2.2)  # search API allows 30 requests per minute
@@ -120,8 +139,17 @@ def scan_repos(owner, root, shas, tracked):
                 parent_downloads = off_github_downloads(f"https://github.com/{source}/", readme(source))
                 downloads = [h for h in downloads if h not in parent_downloads]
                 if not (in_readme and downloads):
-                    harmless.add(key)
+                    harmless[key] = ("a fork that deceives nobody (forks not named after the project "
+                                     "are only listed when malicious or deceptive)")
                     continue
+            # A README that says clearly it isn't affiliated with the project doesn't pass itself off as it
+            # (e.g. an independent tool that supports BridgePatcher or credits code taken from it). Only
+            # downloads outside GitHub still get it listed.
+            notice = disclaims_project(text, (own_readme,))
+            if notice and not downloads:
+                print(f"  skipped {full}: its README says it isn't affiliated (\"{notice}\")")
+                harmless[key] = f"its README says it isn't affiliated with the project (“{notice}”)"
+                continue
             # Presents itself as the project in its name/description, or its README
             # talks about the project and sends people to downloads outside GitHub.
             if not in_meta and not (in_readme and downloads):
@@ -250,11 +278,11 @@ def main():
                       "Google Safe Browsing" if reg else "GitHub (Report repository / Block or report)")
             tracker.upsert("sites", f["key"], {"name": f["name"], "source": "impersonation",
                                                 "status": f"🟢 online (HTTP {f['status']})", "what": what, "report": report})
-    # Forks listed before for their description alone drop off the list a few days after this
-    for key in sorted(harmless_forks):
+    # Repositories listed before that deceive nobody (forks listed for their description alone,
+    # repositories whose README disclaims affiliation) drop off the list a few days after this
+    for key, why in sorted(harmless_forks.items()):
         if not DRY_RUN and (tracker.entry("repos", key) or {}).get("source") == "impersonation":
-            tracker.upsert("repos", key, {"status": "✅ a fork that deceives nobody (forks not named after "
-                                                    "the project are only listed when malicious or deceptive)"})
+            tracker.upsert("repos", key, {"status": f"✅ {why}"})
     tracker.save()
 
     summary(f"\n{new} new possible impersonations found.")
