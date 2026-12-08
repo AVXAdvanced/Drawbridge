@@ -5,6 +5,7 @@
         "THIRD-PARTY-NOTICES.txt, which is bundled into the app. Checked by .github/scripts/check_kext_licenses.py.",
         "not_checked: proprietary (Apple), BridgePatcher's/Dortania's own (covered by LICENSE.txt) or published",
         "without any license. There is no notice to reproduce for these, so they are only classified, not checked.",
+        "\"own\": true marks the project's own kexts: .github/scripts/check_kexts.py reports findings that need a rebuild for them as for open-source kexts.",
         "After adding or updating a kext: python3 .github/scripts/check_kext_licenses.py --write"
     ],
     "open_source": [
@@ -153,6 +154,7 @@
             ]
         },
         {
+            "own": true,
             "reason": "Dortania's/OCLP's and BridgePatcher's own kexts, covered by LICENSE.txt: plist-only injectors, kexts by OCLP's authors and contributors that always shipped with OCLP (AMFIPass by Dhinak G, AutoPkgInstaller by Mykola Grymalyuk, KDKlessWorkaround by flagers) and the T2 kexts by a BridgePatcher author",
             "archives": [
                 "payloads/Kexts/Acidanthera/EFICheckDisabler.zip",

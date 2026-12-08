@@ -57,9 +57,10 @@ warning = likely bug or risky code, listed but doesn't fail):
 
 no-stack-protector, unsafe-string and user-client can only be fixed by changing the
 source and rebuilding. They're only reported for kexts that licenses/kexts.json lists
-under open_source (licence and source URL known); for Apple's and other closed-source
-kexts nothing could be done about them, so they're left out of every report. If the
-manifest can't be read, they're reported for every kext.
+under open_source (licence and source URL known) and for the project's own kexts (the
+not_checked group marked "own": true), even where their source isn't public. For
+Apple's and other closed-source kexts nothing could be done about them, so they're left
+out of every report. If the manifest can't be read, they're reported for every kext.
 
 Pull requests: run on the PR's files with --baseline <base checkout>; only findings the
 PR adds fail it, ones already on the base branch are listed separately.
@@ -764,13 +765,15 @@ def check_pairs(kexts: list) -> list:
     return out
 
 
-def open_source_archives(root: Path):
-    """Archive patterns of the kexts licenses/kexts.json lists as open source, or None if
-    the manifest can't be read (then nothing is left out)."""
+def rebuildable_archives(root: Path):
+    """Archive patterns of the kexts licenses/kexts.json lists as open source or as the
+    project's own ("own": true), or None if the manifest can't be read (then nothing is
+    left out)."""
     try:
         manifest = json.loads((root / LICENSE_MANIFEST).read_text(encoding="utf-8"))
-        return [pattern for item in manifest["open_source"] for pattern in item["archives"] if isinstance(pattern, str)]
-    except (OSError, ValueError, KeyError, TypeError):
+        groups = manifest["open_source"] + [item for item in manifest["not_checked"] if item.get("own") is True]
+        return [pattern for item in groups for pattern in item["archives"] if isinstance(pattern, str)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -787,10 +790,10 @@ def run_tree(root: Path) -> dict:
     findings += check_pairs(kexts)
     findings += check_linking(kexts, providers)
     findings += check_kernel_range(root, kexts)
-    open_source = open_source_archives(root)
-    if open_source is not None:
+    rebuildable = rebuildable_archives(root)
+    if rebuildable is not None:
         findings = [f for f in findings if f["rule"] not in REBUILD_ONLY
-                    or any(fnmatch.fnmatchcase(f["archive"], pattern) for pattern in open_source)]
+                    or any(fnmatch.fnmatchcase(f["archive"], pattern) for pattern in rebuildable)]
     # One finding per key (DEBUG and RELEASE zips often share it); keep every archive
     merged = {}
     for f in findings:
