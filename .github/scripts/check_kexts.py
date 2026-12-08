@@ -2,7 +2,8 @@
 check_kexts.py: find bugs and vulnerabilities in the kexts BridgePatcher ships.
 
 Every kext under payloads/Kexts (inside the .zip archives, and loose .kext folders)
-is read statically: its Info.plist and its Mach-O executable. Nothing is extracted to
+is read statically: its Info.plist, its Mach-O executable (load commands, symbols and
+relocations) and its kernel range in payloads/Config/config.plist. Nothing is extracted to
 disk, loaded or executed, so a pull request's files can be checked safely by the base
 branch's copy of this script.
 
@@ -22,6 +23,20 @@ warning = likely bug or risky code, listed but doesn't fail):
                          outside the file (the kernel linker rejects it)
   x86_64        error    executable has no x86_64 code - every Mac BridgePatcher
                          supports is an Intel Mac
+  x86_64h       error    the only Intel code is x86_64h (Haswell+): pre-Haswell Macs
+                         can't load it
+  unresolved    error    the code calls a symbol of a declared bundled dependency
+                         (Lilu, IOSkywalkFamily, ...) that the bundled version doesn't
+                         export: "symbol not found" when the kernel links it. Symbols
+                         only reached through vtables are skipped - the kernel patches
+                         those by vtable slot, not by name
+  undeclared    error    uses symbols only a bundled kext exports without listing it
+                         in OSBundleLibraries (only when no unbundled Apple dependency
+                         could provide them)
+  kernel-version error   payloads/Config/config.plist injects the kext from a
+                         MinKernel older than the com.apple.kpi.* version it requires
+                         (warning when there is no MinKernel at all; the EFI builder's
+                         few overrides in code aren't seen)
   no-libraries  error    kext has code but no OSBundleLibraries(_x86_64) (can't be linked)
   dependency    error    a non-kernel dependency (Lilu, IO80211FamilyLegacy, ...) that
                          no shipped kext provides at a compatible version: the shipped
@@ -34,6 +49,7 @@ warning = likely bug or risky code, listed but doesn't fail):
   user-load     warning  OSBundleAllowUserLoad is true (non-root loading on older macOS)
   wx-memory     error    a segment is writable and executable at the same time
                          (W^X broken: kernel memory an exploit can write code into)
+  no-stack-protector warning  no __stack_chk_fail: stack overflows aren't caught
   unsafe-string warning  imports strcpy/strcat/sprintf/vsprintf - unbounded copies
                          into kernel memory, the classic kernel buffer overflow
   user-client   warning  publishes an IOUserClient (IOUserClientClass): a kernel
@@ -66,11 +82,19 @@ MAX_ENTRIES = 50_000
 CPU_TYPE_X86_64 = 0x01000007
 FAT_MAGIC, FAT_MAGIC_64 = 0xCAFEBABE, 0xCAFEBABF
 MH_MAGIC_64, MH_MAGIC = 0xFEEDFACF, 0xFEEDFACE
-LC_SEGMENT, LC_SEGMENT_64, LC_SYMTAB = 0x1, 0x19, 0x2
+LC_SEGMENT, LC_SEGMENT_64, LC_SYMTAB, LC_DYSYMTAB = 0x1, 0x19, 0x2, 0xB
 VM_PROT_WRITE, VM_PROT_EXECUTE = 0x2, 0x4
-N_TYPE, N_UNDF, N_EXT = 0x0E, 0x0, 0x01
+N_TYPE, N_UNDF, N_SECT, N_EXT, N_STAB = 0x0E, 0x0, 0x0E, 0x01, 0xE0
+S_ATTR_CODE = 0x80000400                      # S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
+SECTION_TYPE, SYMBOL_POINTERS = 0xFF, (0x6, 0x7)   # S_NON_LAZY_ / S_LAZY_SYMBOL_POINTERS
+CPU_SUBTYPE_X86_64_H = 8                      # Haswell and newer only
+CPU_SUBTYPE_MASK = 0x00FFFFFF
 
 UNSAFE_STRING = ("_strcpy", "_strcat", "_sprintf", "_vsprintf")
+STACK_CHK = "___stack_chk_fail"
+CONFIG_PLIST = "payloads/Config/config.plist"
+OLDEST_64BIT_DARWIN = 11
+CXX_CLASS_RE = re.compile(r"^__ZN(?:K)?(\d+)")
 KERNEL_PROVIDED = re.compile(r"^com\.apple\.(kpi\.|kernel(\.|$))")
 # Deliberately loose: Apple's own kexts ship versions like 351.100.4, so only strings no
 # kernel can read as "number[.number[.number]][stage number]" are reported.
@@ -94,6 +118,18 @@ RULES = {
     "dependency": ("error", "bug",
                    "macOS refuses to load a kext whose dependency isn't there at a compatible version (\"dependency not compatible\").",
                    "macOS lädt keine Kext, deren Abhängigkeit nicht in kompatibler Version vorhanden ist."),
+    "x86_64h": ("error", "bug",
+                "The only Intel code is built for Haswell and newer (x86_64h). Macs with older CPUs (Ivy Bridge, Sandy Bridge, Nehalem, Penryn) can't load the kext.",
+                "Der einzige Intel-Code ist nur für Haswell und neuer (x86_64h). Macs mit älteren CPUs (Ivy Bridge, Sandy Bridge, Nehalem, Penryn) können die Kext nicht laden."),
+    "unresolved": ("error", "bug",
+                   "The kext calls code that the bundled version of its dependency doesn't contain. The kernel linker stops with \"symbol not found\", the kext isn't loaded, and if OpenCore injects it the Mac can panic at boot.",
+                   "Die Kext ruft Code auf, den die mitgelieferte Version ihrer Abhängigkeit nicht enthält. Der Kernel-Linker bricht mit \"symbol not found\" ab; von OpenCore injiziert kann der Mac beim Start abstürzen."),
+    "undeclared": ("error", "bug",
+                   "The kext uses code from another bundled kext without listing it in OSBundleLibraries. The kernel doesn't load that kext first, so linking fails whenever the other kext isn't already loaded.",
+                   "Die Kext nutzt Code einer anderen mitgelieferten Kext, ohne sie in OSBundleLibraries anzugeben. Der Kernel lädt diese dann nicht zuerst, das Linken scheitert, wenn sie nicht schon geladen ist."),
+    "kernel-version": ("error", "bug",
+                       "OpenCore injects the kext into a macOS whose kernel is older than the KPI version the kext requires, so it fails to load there.",
+                       "OpenCore injiziert die Kext in ein macOS, dessen Kernel älter ist als die verlangte KPI-Version - dort lädt sie nicht."),
     "ioclass": ("warning", "bug",
                 "IOKit can't find the driver class in the kext, so the driver never starts for its device.",
                 "IOKit findet die Treiberklasse nicht in der Kext, der Treiber startet für sein Gerät nie."),
@@ -112,6 +148,9 @@ RULES = {
     "unsafe-string": ("warning", "vulnerability",
                       "These copy without a length limit; with input from user space or a device they overflow kernel buffers (panic, or code execution). Use strlcpy/strlcat/snprintf.",
                       "Diese kopieren ohne Längenbegrenzung; mit Eingaben aus dem User-Space oder von Geräten laufen Kernel-Puffer über (Panic oder Codeausführung). strlcpy/strlcat/snprintf verwenden."),
+    "no-stack-protector": ("warning", "vulnerability",
+                           "Built without stack protection (no __stack_chk_fail): a stack buffer overflow in this kext overwrites the return address silently instead of stopping with a panic - the easiest kind of kernel exploit.",
+                           "Ohne Stack-Schutz gebaut (kein __stack_chk_fail): ein Stack-Pufferüberlauf überschreibt die Rücksprungadresse unbemerkt statt mit einer Panic abzubrechen - die einfachste Art Kernel-Exploit."),
     "user-client": ("warning", "vulnerability",
                     "An IOUserClient is a kernel interface user processes can call. Every method has to check its input sizes and the caller - a missing check is a local privilege escalation.",
                     "Ein IOUserClient ist eine Kernel-Schnittstelle, die Prozesse aufrufen können. Jede Methode muss Eingabegrößen und Aufrufer prüfen - sonst lokale Rechteausweitung."),
@@ -132,6 +171,22 @@ class Kext:
         self.executable = executable    # bytes or None
         self.exe_name = exe_name
         self.problems = problems        # bundle problems found while reading
+        self.slices, self.macho_error = {}, None
+        if executable is not None:
+            try:
+                self.slices = macho_slices(executable)
+            except (ValueError, struct.error) as error:
+                self.macho_error = str(error)
+
+    @property
+    def x86(self):
+        return self.slices.get(CPU_TYPE_X86_64)
+
+    @property
+    def libraries(self) -> dict:
+        # The arch-specific key wins over the plain one for that architecture (IOS3XeFamily uses it)
+        value = self.info.get("OSBundleLibraries_x86_64", self.info.get("OSBundleLibraries"))
+        return value if isinstance(value, dict) else {}
 
     @property
     def bundle_id(self) -> str:
@@ -238,11 +293,16 @@ class Slice:
         if magic not in (MH_MAGIC_64, MH_MAGIC):
             raise ValueError(f"not a little-endian Mach-O (magic {magic:#x})")
         wide = magic == MH_MAGIC_64
-        _, self.cputype, _, self.filetype, ncmds, sizeofcmds, _ = struct.unpack_from("<IiiIIII", data, 0)
+        _, self.cputype, self.cpusubtype, self.filetype, ncmds, sizeofcmds, _ = struct.unpack_from("<IiiIIII", data, 0)
         offset = 32 if wide else 28
         if offset + sizeofcmds > len(data):
             raise ValueError("load commands run past the end of the file")
-        self.segments, self.undefined, self.strings = [], set(), data
+        self.segments, self.undefined, self.exported = [], set(), set()
+        # Undefined symbols the code refers to directly (relocations in instruction sections).
+        # Ones referenced only from vtables are patched by vtable slot when the kernel links
+        # the kext, so a different name there isn't a link error. None: no classic relocations.
+        self.code_refs = None
+        code_relocs, names, sections, extrel, first_segment = [], {}, [], None, None
         end = offset + sizeofcmds
         for _ in range(ncmds):
             if offset + 8 > end:
@@ -253,12 +313,36 @@ class Slice:
             if cmd in (LC_SEGMENT_64, LC_SEGMENT):
                 name = data[offset + 8:offset + 24].split(b"\0")[0].decode("latin1")
                 if cmd == LC_SEGMENT_64:
-                    _, _, fileoff, filesize, maxprot, initprot = struct.unpack_from("<QQQQii", data, offset + 24)
+                    vmaddr, _, fileoff, filesize, maxprot, initprot = struct.unpack_from("<QQQQii", data, offset + 24)
                 else:
-                    _, _, fileoff, filesize, maxprot, initprot = struct.unpack_from("<IIIIii", data, offset + 24)
+                    vmaddr, _, fileoff, filesize, maxprot, initprot = struct.unpack_from("<IIIIii", data, offset + 24)
+                if first_segment is None:
+                    first_segment = vmaddr
                 if filesize and fileoff + filesize > len(data):
                     raise ValueError(f"segment {name} runs past the end of the file")
                 self.segments.append((name, maxprot, initprot))
+                header, sect_size = (72, 80) if cmd == LC_SEGMENT_64 else (56, 68)
+                nsects = struct.unpack_from("<I", data, offset + header - 8)[0]
+                for i in range(nsects):
+                    at = offset + header + i * sect_size
+                    if at + sect_size > offset + size:
+                        raise ValueError(f"section table of {name} runs past its load command")
+                    # section(_64): sectname, segname, addr, size, offset, align, reloff, nreloc, flags
+                    if cmd == LC_SEGMENT_64:
+                        addr, sect_len = struct.unpack_from("<QQ", data, at + 32)
+                    else:
+                        addr, sect_len = struct.unpack_from("<II", data, at + 32)
+                    reloff, nreloc, flags = struct.unpack_from("<III", data, at + (56 if cmd == LC_SEGMENT_64 else 48))
+                    # Code, and the GOT/symbol pointers code calls through - not vtables or other data
+                    sect_name = data[at:at + 16].split(b"\0")[0]
+                    sections.append((addr, sect_len, bool(flags & S_ATTR_CODE) or flags & SECTION_TYPE in SYMBOL_POINTERS
+                                     or sect_name in (b"__got", b"__auth_got")))
+                    if flags & S_ATTR_CODE and nreloc:
+                        if reloff + nreloc * 8 > len(data):
+                            raise ValueError(f"relocations of {name} run past the end of the file")
+                        code_relocs.append((reloff, nreloc))
+            elif cmd == LC_DYSYMTAB:
+                extrel = struct.unpack_from("<II", data, offset + 64)   # extreloff, nextrel
             elif cmd == LC_SYMTAB:
                 symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", data, offset + 8)
                 entry = 16 if wide else 12
@@ -266,14 +350,39 @@ class Slice:
                     raise ValueError("symbol table runs past the end of the file")
                 for i in range(nsyms):
                     strx, n_type = struct.unpack_from("<IB", data, symoff + i * entry)
-                    if n_type & N_EXT and n_type & N_TYPE == N_UNDF and strx < strsize:
-                        raw = data[stroff + strx:data.find(b"\0", stroff + strx)]
-                        self.undefined.add(raw.decode("latin1"))
+                    if not n_type & N_EXT or n_type & N_STAB or strx >= strsize:
+                        continue
+                    raw = data[stroff + strx:data.find(b"\0", stroff + strx)].decode("latin1")
+                    if n_type & N_TYPE == N_UNDF:
+                        self.undefined.add(raw)
+                        names[i] = raw
+                    elif n_type & N_TYPE == N_SECT:
+                        self.exported.add(raw)
             offset += size
+        # relocation_info: r_address, then r_symbolnum:24 r_pcrel:1 r_length:2 r_extern:1 r_type:4
+        def relocs(at, count, base=None):
+            if at + count * 8 > len(data):
+                raise ValueError("relocations run past the end of the file")
+            for j in range(count):
+                address, info = struct.unpack_from("<iI", data, at + j * 8)
+                if info >> 27 & 1 and info & 0xFFFFFF in names:
+                    yield (None if base is None else base + address), names[info & 0xFFFFFF]
+
+        if code_relocs or extrel and extrel[1]:
+            self.code_refs = set()
+            for reloff, nreloc in code_relocs:
+                self.code_refs.update(name for _, name in relocs(reloff, nreloc))
+            if extrel and extrel[1]:
+                # Final-linked kexts: r_address is relative to the first segment
+                base = first_segment or 0
+                for address, name in relocs(extrel[0], extrel[1], base):
+                    if any(a <= address < a + n and code for a, n, code in sections):
+                        self.code_refs.add(name)
 
 
 def macho_slices(data: bytes) -> dict:
-    """{cputype: Slice} - raises ValueError for damaged files."""
+    """{cputype: Slice} - raises ValueError for damaged files. With both an x86_64 and an
+    x86_64h slice, the generic one is kept: it's what pre-Haswell Macs load."""
     if len(data) < 8:
         raise ValueError("too short for a Mach-O file")
     magic = struct.unpack_from(">I", data, 0)[0]
@@ -293,7 +402,10 @@ def macho_slices(data: bytes) -> dict:
                 cputype, _, off, size = struct.unpack_from(">iiII", data, at)
             if off + size > len(data):
                 raise ValueError(f"architecture {cputype:#x} runs past the end of the file")
-            slices[cputype] = Slice(data[off:off + size])
+            piece = Slice(data[off:off + size])
+            kept = slices.get(cputype)
+            if kept is None or kept.cpusubtype & CPU_SUBTYPE_MASK == CPU_SUBTYPE_X86_64_H:
+                slices[cputype] = piece
         return slices
     single = Slice(data)
     return {single.cputype: single}
@@ -318,8 +430,9 @@ def parse_version(value):
 # Checks
 # ----------------------------------------------------------------------------
 
-def _finding(kext: Kext, rule: str, key: str, detail: str) -> dict:
-    severity, kind, _, _ = RULES[rule]
+def _finding(kext: Kext, rule: str, key: str, detail: str, severity: str | None = None) -> dict:
+    default, kind, _, _ = RULES[rule]
+    severity = severity or default
     return {"rule": rule, "severity": severity, "kind": kind, "archive": kext.archive, "kext": kext.path,
             "bundle_id": kext.bundle_id, "detail": detail,
             # Stable across version bumps of the archive, so the base branch's finding matches the PR's
@@ -340,9 +453,7 @@ def check_kext(kext: Kext, providers: dict) -> list:
     if info.get("OSBundleAllowUserLoad") is True:
         out.append(_finding(kext, "user-load", "", "OSBundleAllowUserLoad is true"))
 
-    # The arch-specific key wins over the plain one for that architecture (IOS3XeFamily uses it)
-    libraries = info.get("OSBundleLibraries_x86_64", info.get("OSBundleLibraries"))
-    libraries = libraries if isinstance(libraries, dict) else {}
+    libraries = kext.libraries
     if kext.executable is not None and not libraries:
         out.append(_finding(kext, "no-libraries", "", "has an executable but no OSBundleLibraries"))
     for dep, required in sorted(libraries.items()):
@@ -372,15 +483,13 @@ def check_kext(kext: Kext, providers: dict) -> list:
         if not ok:
             out.append(_finding(kext, "dependency", dep, f"needs {dep} {required}; " + "; ".join(sorted(set(why)))))
 
-    x86 = None
-    if kext.executable is not None:
-        try:
-            slices = macho_slices(kext.executable)
-            x86 = slices.get(CPU_TYPE_X86_64)
-            if x86 is None:
-                out.append(_finding(kext, "x86_64", "", f"Contents/MacOS/{kext.exe_name} has no x86_64 code"))
-        except (ValueError, struct.error) as error:
-            out.append(_finding(kext, "macho", "", f"Contents/MacOS/{kext.exe_name}: {error}"))
+    x86 = kext.x86
+    if kext.macho_error:
+        out.append(_finding(kext, "macho", "", f"Contents/MacOS/{kext.exe_name}: {kext.macho_error}"))
+    elif kext.executable is not None and x86 is None:
+        out.append(_finding(kext, "x86_64", "", f"Contents/MacOS/{kext.exe_name} has no x86_64 code"))
+    elif x86 is not None and x86.cpusubtype & CPU_SUBTYPE_MASK == CPU_SUBTYPE_X86_64_H:
+        out.append(_finding(kext, "x86_64h", "", f"Contents/MacOS/{kext.exe_name} only has x86_64h (Haswell+) code"))
     if x86 is not None:
         for name, maxprot, initprot in x86.segments:
             if initprot & VM_PROT_WRITE and initprot & VM_PROT_EXECUTE:
@@ -388,6 +497,8 @@ def check_kext(kext: Kext, providers: dict) -> list:
         unsafe = sorted(s for s in x86.undefined if s in UNSAFE_STRING)
         if unsafe:
             out.append(_finding(kext, "unsafe-string", ",".join(unsafe), "imports " + ", ".join(s.lstrip("_") for s in unsafe)))
+        if x86.undefined and STACK_CHK not in x86.undefined | x86.exported:
+            out.append(_finding(kext, "no-stack-protector", "", f"Contents/MacOS/{kext.exe_name} has no stack protector"))
 
     personalities = info.get("IOKitPersonalities")
     personalities = personalities if isinstance(personalities, dict) else {}
@@ -406,6 +517,105 @@ def check_kext(kext: Kext, providers: dict) -> list:
         user_client = personality.get("IOUserClientClass")
         if isinstance(user_client, str) and user_client:
             out.append(_finding(kext, "user-client", user_client, f"personality {pname!r} publishes user client {user_client}"))
+    return out
+
+
+def _cxx_class(symbol: str):
+    """Outermost class/namespace of a mangled C++ symbol (__ZN12KernelPatcher4initEv -> KernelPatcher)."""
+    match = CXX_CLASS_RE.match(symbol)
+    if not match:
+        return None
+    start = match.end()
+    return symbol[start:start + int(match.group(1))] or None
+
+
+def check_linking(kexts: list, providers: dict) -> list:
+    """Imports that only another bundled kext can satisfy: is it declared, and does the bundled
+    version actually export the symbol? Apple's and the kernel's own symbols need a KDK and
+    aren't checked."""
+    exporters, classes = {}, {}
+    for kext in kexts:
+        if kext.x86 is None or not kext.bundle_id:
+            continue
+        for symbol in kext.x86.exported:
+            exporters.setdefault(symbol, set()).add(kext.bundle_id)
+            cls = _cxx_class(symbol)
+            if cls:
+                classes.setdefault(cls, set()).add(kext.bundle_id)
+    out = []
+    for kext in kexts:
+        if kext.x86 is None:
+            continue
+        declared = set(kext.libraries)
+        # A declared library that isn't bundled (Apple's corecrypto, corecapture, ...) may export
+        # the same symbols as a bundled kext, so "undeclared" is only certain without one
+        unknown = [d for d in declared if not KERNEL_PROVIDED.match(d) and d not in providers]
+        direct = kext.x86.code_refs if kext.x86.code_refs is not None else kext.x86.undefined
+        missing_by_dep, undeclared_by_dep = {}, {}
+        for symbol in sorted(kext.x86.undefined):
+            owners = exporters.get(symbol, set()) - {kext.bundle_id}
+            if owners:
+                if not owners & declared and not unknown:
+                    for owner in sorted(owners):
+                        undeclared_by_dep.setdefault(owner, []).append(symbol)
+                continue
+            # Not exported by any bundled kext: only an error if the code calls it directly and its
+            # class belongs to a declared bundled dependency (e.g. a Lilu API the bundled Lilu
+            # doesn't have). Virtual methods reached through vtables are patched by slot.
+            if symbol not in direct:
+                continue
+            cls = _cxx_class(symbol)
+            owners = (classes.get(cls, set()) & declared) - {kext.bundle_id} if cls else set()
+            for owner in sorted(owners):
+                missing_by_dep.setdefault(owner, []).append(symbol)
+        for dep, symbols in sorted(undeclared_by_dep.items()):
+            out.append(_finding(kext, "undeclared", dep, f"uses {len(symbols)} symbol(s) of {dep} without declaring it, e.g. {', '.join(symbols[:3])}"))
+        for dep, symbols in sorted(missing_by_dep.items()):
+            versions = ", ".join(sorted({str(p.info.get("CFBundleVersion")) for p in providers.get(dep, [])}))
+            out.append(_finding(kext, "unresolved", dep, f"needs {len(symbols)} symbol(s) the bundled {dep} {versions} doesn't export, e.g. {', '.join(symbols[:3])}"))
+    return out
+
+
+def _darwin_major(value) -> int | None:
+    match = re.match(r"^\s*(\d+)", str(value or ""))
+    return int(match.group(1)) if match else None
+
+
+def check_kernel_range(root: Path, kexts: list) -> list:
+    """Kernel.Add in the config template: is each kext injected into macOS versions whose kernel
+    is older than the KPI version it requires? (The EFI builder overrides a few ranges in code;
+    those aren't seen here.)"""
+    path = root / CONFIG_PLIST
+    try:
+        config = plistlib.loads(path.read_bytes()) if path.is_file() else {}
+    except (ValueError, plistlib.InvalidFileException, OSError):
+        return []
+    entries = config.get("Kernel", {}).get("Add", []) if isinstance(config, dict) else []
+    by_path = {}
+    for kext in kexts:
+        by_path.setdefault(kext.path, []).append(kext)
+    out = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or entry.get("BundlePath") not in by_path:
+            continue
+        minimum = _darwin_major(entry.get("MinKernel"))
+        for kext in by_path[entry["BundlePath"]]:
+            needs = [(major, dep) for dep, version in kext.libraries.items()
+                     if dep.startswith("com.apple.kpi.") and (major := _darwin_major(version)) is not None]
+            if not needs:
+                continue
+            major, dep = max(needs)
+            # 64-bit kernels start at Darwin 11; older ones load the kext's i386 code and libraries
+            if major <= OLDEST_64BIT_DARWIN or minimum is not None and minimum >= major:
+                continue
+            if minimum is None:
+                # No range in the template: the EFI builder decides per Mac, so a warning
+                out.append(_finding(kext, "kernel-version", dep,
+                                    f"{CONFIG_PLIST} injects it into every macOS (no MinKernel), but it requires {dep} {kext.libraries[dep]} (Darwin {major}+)",
+                                    severity="warning"))
+            else:
+                out.append(_finding(kext, "kernel-version", dep,
+                                    f"{CONFIG_PLIST} injects it from MinKernel {entry.get('MinKernel')}, but it requires {dep} {kext.libraries[dep]} (Darwin {major}+)"))
     return out
 
 
@@ -446,6 +656,8 @@ def run_tree(root: Path) -> dict:
     for kext in kexts:
         findings += check_kext(kext, providers)
     findings += check_pairs(kexts)
+    findings += check_linking(kexts, providers)
+    findings += check_kernel_range(root, kexts)
     # One finding per key (DEBUG and RELEASE zips often share it); keep every archive
     merged = {}
     for f in findings:

@@ -5,12 +5,15 @@ name: Kext bugs and vulnerabilities
 # vulnerabilities in it. .github/scripts/check_kexts.py reads each kext's
 # Info.plist and Mach-O executable; nothing is extracted, loaded or run.
 #
-#   Errors (fail the PR, open the issue): incomplete bundle, damaged executable,
-#   no x86_64 code, code without OSBundleLibraries, a dependency (Lilu, ...) no
-#   shipped kext provides at a compatible version, writable+executable segments.
-#   Warnings (listed only): IOClass not in the binary, unparseable version,
-#   DEBUG/RELEASE zips that differ, OSBundleAllowUserLoad, imports of
-#   strcpy/strcat/sprintf/vsprintf, IOUserClients (kernel interfaces to review).
+#   Errors (fail the PR): incomplete bundle, damaged executable, no x86_64 code
+#   or only x86_64h (Haswell+), code without OSBundleLibraries, a dependency
+#   (Lilu, ...) no shipped kext provides at a compatible version, code calling a
+#   symbol the bundled dependency doesn't export, using a bundled kext without
+#   declaring it, a MinKernel in config.plist older than the KPIs the kext
+#   needs, writable+executable segments.
+#   Warnings: IOClass not in the binary, unparseable version, DEBUG/RELEASE zips
+#   that differ, no MinKernel for a kext that needs a newer kernel, no stack
+#   protector, OSBundleAllowUserLoad, strcpy/strcat/sprintf/vsprintf, IOUserClients.
 # See the script for every rule and what it means on a Mac.
 #
 # Static check: GitHub's runners can't load kexts. Dependencies on Apple's own
@@ -23,16 +26,16 @@ name: Kext bugs and vulnerabilities
 #   the base branch, the PR's payloads/Kexts is only read, never executed. Only
 #   findings the PR adds fail it; ones already on the base branch are listed
 #   separately, plus what the PR fixes. The result is posted as one PR comment,
-#   updated on every push (a PR with nothing to report gets none, an earlier
-#   one is updated to ✅).
+#   updated on every push, on every PR that changes payloads/Kexts or adds or
+#   fixes a finding (other PRs get none; an earlier one is updated to ✅).
 #   Kext update PRs opened by update-kexts.yml with GITHUB_TOKEN don't start
 #   this by themselves (close and reopen them, or set up its bot app).
 #
 # Outside pull requests (push to main, releases, manual):
 #   The result is kept in one tracking issue ("Kext check: bugs and
-#   vulnerabilities in the bundled kexts on main"), opened when there are
-#   errors, updated on every run and closed once none are left. A check that
-#   can't run at all is reported too.
+#   vulnerabilities in the bundled kexts on main"), opened when there is any
+#   finding - errors and warnings - updated on every run and closed once
+#   nothing is left. A check that can't run at all is reported too.
 
 on:
   pull_request_target:
@@ -41,6 +44,7 @@ on:
     branches: [main]
     paths:
       - "payloads/Kexts/**"
+      - "payloads/Config/config.plist"
       - ".github/scripts/check_kexts.py"
       - ".github/workflows/kext-check.yml"
   release:
@@ -74,13 +78,24 @@ jobs:
         if: github.event_name == 'pull_request_target'
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags --depth 1 origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head"
-          mkdir pr
+          mkdir pr "$RUNNER_TEMP/kext-check"
           # git archive writes plain files and directories; nothing from the PR is executed
-          if git cat-file -e "origin/pr-head:payloads/Kexts" 2>/dev/null; then
-            git archive --format=tar origin/pr-head -- payloads/Kexts | tar -x -C pr
+          paths=""
+          for p in payloads/Kexts payloads/Config/config.plist; do
+            if git cat-file -e "origin/pr-head:$p" 2>/dev/null; then paths="$paths $p"; fi
+          done
+          if [ -n "$paths" ]; then
+            # shellcheck disable=SC2086
+            git archive --format=tar origin/pr-head -- $paths | tar -x -C pr
+          fi
+          # Comparing the two trees needs no history, only both commits
+          if ! git diff --quiet "$BASE_SHA" origin/pr-head -- payloads/Kexts payloads/Config/config.plist; then
+            echo "This PR changes the kexts or their kernel ranges"
+            touch "$RUNNER_TEMP/kext-check/kexts-changed"
           fi
 
       - uses: actions/setup-python@v5
@@ -168,6 +183,7 @@ jobs:
             try { summary = fs.readFileSync(`${dir}/summary.md`, 'utf8'); } catch {}
             const findings = result && Array.isArray(result.findings) ? result.findings : [];
             const changed = findings.some(f => f && f.new === true) || (result && Array.isArray(result.fixed) && result.fixed.length > 0);
+            const touchesKexts = fs.existsSync(`${dir}/kexts-changed`);
 
             // Only our own comment - anybody can paste the marker into a comment
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
@@ -176,8 +192,8 @@ jobs:
             let body;
             if (!result || (result.fatal && !result.kexts)) {
               body = `${MARKER}\n## Kext bugs and vulnerabilities\n\n❌ The check could not run - see the [run log](${runUrl}).\n\n❌ Der Check konnte nicht laufen.`;
-            } else if (!changed && !result.fatal) {
-              if (!existing) return;   // nothing to report and nothing said earlier
+            } else if (!changed && !result.fatal && !touchesKexts) {
+              if (!existing) return;   // doesn't touch the kexts, nothing to report, nothing said earlier
               body = `${MARKER}\n## Kext bugs and vulnerabilities\n\n✅ This PR adds no kext bugs or vulnerabilities anymore ([run](${runUrl})).\n\n✅ Dieser PR fügt keine Kext-Fehler oder -Schwachstellen mehr hinzu.`;
             } else {
               body = `${MARKER}\n${summary}\n\n[Run](${runUrl}) · static check of Info.plist and Mach-O, no kext was loaded.`;
@@ -223,6 +239,7 @@ jobs:
             try { findings = fs.readFileSync(`${dir}/issue.md`, 'utf8'); } catch {}
             const list = result && Array.isArray(result.findings) ? result.findings : [];
             const errors = list.filter(f => f && f.severity === 'error').length;
+            const warnings = list.length - errors;
             const fatal = !result ? 'no result was produced' : (result.fatal || null);
             const couldNotRun = !result || (result.fatal && !result.kexts);
 
@@ -230,11 +247,11 @@ jobs:
             const ours = issues.filter(i => !i.pull_request && i.body && i.body.includes(MARKER));
             const existing = ours.find(i => i.state === 'open') || ours[0];
 
-            if (!fatal && !errors) {
+            if (!fatal && !list.length) {
               if (existing && existing.state === 'open') {
                 await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body:
-                  `✅ ${where}: no bundled kext has errors anymore ([run](${runUrl})). Closing.\n\n` +
-                  `✅ ${where}: Keine ausgelieferte Kext hat mehr Fehler. Wird geschlossen.` });
+                  `✅ ${where}: the kext check finds nothing in the bundled kexts anymore ([run](${runUrl})). Closing.\n\n` +
+                  `✅ ${where}: Der Kext-Check findet in den ausgelieferten Kexts nichts mehr. Wird geschlossen.` });
                 await github.rest.issues.update({ owner, repo, issue_number: existing.number, state: 'closed', state_reason: 'completed' });
               }
               return;
@@ -244,13 +261,13 @@ jobs:
               `${MARKER}\n` +
               (isRelease && errors ? `> [!CAUTION]\n> **Release \`${tag}\` ships these kexts.** Consider pulling it or marking it as broken.\n\n` : '') +
               `Automatic report of the kext check on ${where}, [run](${runUrl}). Updated on every push to \`main\` that touches ` +
-              `\`payloads/Kexts\` and on every release; closed automatically once no errors are left.\n\n` +
+              `\`payloads/Kexts\` and on every release; closed automatically once nothing below is left.\n\n` +
               `**What is tested:** every kext in \`payloads/Kexts\` - its Info.plist and Mach-O executable are read (nothing is loaded) ` +
-              `for bugs that stop it from loading on a real Mac and for vulnerabilities in it. Errors are listed first; warnings are for review ` +
-              `and don't keep this issue open on their own.\n\n` +
+              `for bugs that stop it from loading on a real Mac and for vulnerabilities in it. **${errors} error(s)** (the kext can't load on ` +
+              `some Macs, or a security hole), **${warnings} warning(s)** (likely bugs or risky code to fix or review).\n\n` +
               `<details><summary>Deutsch</summary>\n\nAutomatischer Bericht des Kext-Checks auf ${where}. Jede Kext in \`payloads/Kexts\` ` +
               `wird statisch gelesen (Info.plist und Mach-O, nichts wird geladen): Fehler, durch die sie auf einem echten Mac nicht lädt, ` +
-              `und Schwachstellen in ihr. Wird automatisch geschlossen, sobald keine Fehler mehr übrig sind.\n</details>\n\n`;
+              `und Schwachstellen in ihr. Wird automatisch geschlossen, sobald nichts mehr übrig ist.\n</details>\n\n`;
             if (couldNotRun) {
               body += `## ❌ The check could not run\n\n\`${String(fatal).replace(/`/g, "'").slice(0, 500)}\`\n\n` +
                       `Until it runs again, nothing tests the bundled kexts. See the [run log](${runUrl}).\n\n` +
