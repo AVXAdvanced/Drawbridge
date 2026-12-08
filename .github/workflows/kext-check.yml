@@ -24,10 +24,11 @@ name: Kext bugs and vulnerabilities
 # Pull requests:
 #   pull_request_target like the kext licence check: the check script comes from
 #   the base branch, the PR's payloads/Kexts is only read, never executed. Only
-#   findings the PR adds fail it; ones already on the base branch are listed
-#   separately, plus what the PR fixes. The result is posted as one PR comment,
-#   updated on every push, on every PR that changes payloads/Kexts or adds or
-#   fixes a finding (other PRs get none; an earlier one is updated to ✅).
+#   findings the PR adds fail it. The PR comment lists them, what the PR fixes,
+#   and every problem still on the base branch (main) - each group with what the
+#   bug or vulnerability is and how to fix it. Posted as one comment, updated on
+#   every push, on every PR while main or the PR has a finding (and on PRs that
+#   change the kexts); once nothing is left, an earlier comment becomes ✅.
 #   Kext update PRs opened by update-kexts.yml with GITHUB_TOKEN don't start
 #   this by themselves (close and reopen them, or set up its bot app).
 #
@@ -192,9 +193,10 @@ jobs:
             let body;
             if (!result || (result.fatal && !result.kexts)) {
               body = `${MARKER}\n## Kext bugs and vulnerabilities\n\n❌ The check could not run - see the [run log](${runUrl}).\n\n❌ Der Check konnte nicht laufen.`;
-            } else if (!changed && !result.fatal && !touchesKexts) {
-              if (!existing) return;   // doesn't touch the kexts, nothing to report, nothing said earlier
-              body = `${MARKER}\n## Kext bugs and vulnerabilities\n\n✅ This PR adds no kext bugs or vulnerabilities anymore ([run](${runUrl})).\n\n✅ Dieser PR fügt keine Kext-Fehler oder -Schwachstellen mehr hinzu.`;
+            } else if (!findings.length && !changed && !result.fatal && !touchesKexts) {
+              // Neither main nor the PR has a finding: only turn an earlier comment into ✅
+              if (!existing) return;
+              body = `${MARKER}\n## Kext bugs and vulnerabilities\n\n✅ The kext check finds nothing in this PR or on \`main\` anymore ([run](${runUrl})).\n\n✅ Der Kext-Check findet weder in diesem PR noch auf \`main\` etwas.`;
             } else {
               body = `${MARKER}\n${summary}\n\n[Run](${runUrl}) · static check of Info.plist and Mach-O, no kext was loaded.`;
             }
