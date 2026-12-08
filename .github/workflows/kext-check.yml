@@ -16,7 +16,8 @@ name: Kext bugs and vulnerabilities
 #   protector, OSBundleAllowUserLoad, strcpy/strcat/sprintf/vsprintf, IOUserClients.
 #   No stack protector, strcpy & co. and IOUserClients can only be fixed in the
 #   source, so they're only reported for kexts licenses/kexts.json lists as open
-#   source, not for Apple's or other closed-source kexts.
+#   source or as BridgePatcher's own ("own": true), not for Apple's or other
+#   closed-source kexts.
 # See the script for every rule and what it means on a Mac.
 #
 # Static check: GitHub's runners can't load kexts. Dependencies on Apple's own
