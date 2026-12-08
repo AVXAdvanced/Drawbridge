@@ -167,7 +167,7 @@ class Constants:
         self.t1_key_store_version:  str = "1.1.0"  #  AppleKeyStore (13.6 - T1 support)
         self.t1_key_store_tahoe_version: str = "1.2.0"  #  AppleKeyStore (26.0 - T1 support, from Dortania)
         self.t1_credential_version: str = "1.0.0"  #  AppleCredentialManager (13.6 - T1 support)
-        self.t1_corecrypto_version: str = "1.0.1"  #  corecrypto    (13.6 - T1 support)
+        self.t1_corecrypto_version: str = "1.0.2"  #  corecrypto    (13.6 - T1 support)
         self.apple_spi_version:     str = "1.0.0"  #  AppleHSSPISupport   (14.4 Beta 1)
         self.apple_spi_hid_version: str = "1.0.0"  #  AppleHSSPIHIDDriver (14.4 Beta 1)
         self.kernel_relay_version:  str = "1.0.0"  #  KernelRelayHost (15.0 Beta 3)
