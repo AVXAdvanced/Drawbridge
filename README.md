@@ -141,6 +141,12 @@ reword them freely.
     * Main author of BridgePatcher
     * Adding support for unsupported T2 Macs
     * Help troubleshooting, determining fixes, fixing security vulnerabilities and writing patches
+    * work on the GUI: fix undefined names, CI shell check for python/zsh .command files, whitespace; fix hang/crash on Cmd+Q after installing OpenCore to disk; fix wxAssertionError in save dialogs, name build folder after target model
+    * work on CI workflows and repository automation
+    * work on the build pipeline and packaging
+    * work on documentation
+    * work on kexts: SpoofVMM, RestrictEvents, T2TahoeFixup, AppleALC, AirportBrcmFixup, Lilu
+    * work on model detection and hardware data: fix MacPro6,1 missing from AGDPSupport, causing broken graphics (yellow screen) on Tahoe; fix incomplete T2Macs list missing several real T2 Mac models; add sys and logging imports to os_probe.py
 * [pyquick](https://github.com/pyquick) and [hackdoc](https://github.com/hackdoc)
     * [improving support for Metallibs on macOS 26 Tahoe on unsupported non-T2 Macs](https://github.com/hackdoc/OCLP-R)
 * [stephandeutsch](https://github.com/stephandeutsch)
