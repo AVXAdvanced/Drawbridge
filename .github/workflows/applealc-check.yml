@@ -9,7 +9,9 @@ name: Check AppleALC
 # EFI/OC/Kexts: Lilu present and loaded first, kext copied with the right
 # version/variant, valid MinKernel/MaxKernel, and every layout ID the build
 # sets exists in AppleALC's codec table, plus how the audio root patches
-# behave with and without AppleALC. See the script for all rules.
+# behave with and without AppleALC. AppleALC's layouts for the codecs of
+# supported Macs must only configure pins the codec has (a typo in a layout
+# leaves the speaker silent, see #539). See the script for all rules.
 #
 # Static check: GitHub's runners can't load kexts or play audio.
 #
