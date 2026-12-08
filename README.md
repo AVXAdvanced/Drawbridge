@@ -147,6 +147,9 @@ reword them freely.
     * work on documentation
     * work on kexts: SpoofVMM, RestrictEvents, T2TahoeFixup, AppleALC, AirportBrcmFixup, Lilu
     * work on model detection and hardware data: fix MacPro6,1 missing from AGDPSupport, causing broken graphics (yellow screen) on Tahoe; fix incomplete T2Macs list missing several real T2 Mac models; add sys and logging imports to os_probe.py
+    * work on the Privileged Helper Tool: fix PKCS#12 import failure on OpenSSL 3; add files via upload; restore executable bit on install-OpenCore-T1.command and create-signing-certificate.sh
+    * work on macOS installer handling: add Tiger definitions back; fix logging error in URL fetching; fix logger initialization and update error logging
+    * work on payload tools: restore executable bit on RSRRepair and vaulting tools; translate remaining hardcoded Italian user-facing strings to English; restore executable bit on shell tools
 * [pyquick](https://github.com/pyquick) and [hackdoc](https://github.com/hackdoc)
     * [improving support for Metallibs on macOS 26 Tahoe on unsupported non-T2 Macs](https://github.com/hackdoc/OCLP-R)
 * [stephandeutsch](https://github.com/stephandeutsch)
