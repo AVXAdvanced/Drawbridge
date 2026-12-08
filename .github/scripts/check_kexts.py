@@ -157,6 +157,115 @@ RULES = {
 }
 
 
+# Per rule: a title, what the problem or vulnerability is on a real Mac (who can trigger it
+# and what happens), how to fix it, and the same in German. Shown with every finding in the
+# PR comment and the tracking issue.
+RULE_TEXT = {
+    "bundle": {
+        "title": "Incomplete kext bundle",
+        "what": "macOS reads Info.plist to know what the kext is and where its code is. If Info.plist is missing or broken, or CFBundleExecutable names a file that isn't in Contents/MacOS, the kext is rejected and never loads - whatever it was for (Wi-Fi, keyboard, booting a patched macOS) doesn't work.",
+        "fix": "Repackage the kext from its release build: Info.plist with CFBundleIdentifier and CFBundlePackageType KEXT, and the executable at Contents/MacOS/<CFBundleExecutable>.",
+        "de": "Info.plist fehlt/ist kaputt oder die ausführbare Datei fehlt - macOS lehnt die Kext ab, ihre Funktion fehlt. Lösung: Kext aus dem Release-Build neu verpacken.",
+    },
+    "macho": {
+        "title": "Damaged executable",
+        "what": "The Mach-O file is cut off or its headers point outside the file. The kernel linker refuses it; when OpenCore injects such a kext into the kernel at boot, the Mac can fail to boot.",
+        "fix": "Replace the file with an intact copy of the release (re-download, check the zip isn't corrupted) or rebuild it.",
+        "de": "Die ausführbare Datei ist abgeschnitten oder fehlerhaft - der Kernel lehnt sie ab, injiziert kann der Mac nicht starten. Lösung: intakte Kopie verwenden oder neu bauen.",
+    },
+    "x86_64": {
+        "title": "No Intel code",
+        "what": "Every Mac BridgePatcher supports has an Intel CPU, so the kext needs x86_64 code. Without it the kext can't load on any of them.",
+        "fix": "Rebuild with the x86_64 architecture (ARCHS = x86_64).",
+        "de": "Kein x86_64-Code - auf keinem unterstützten (Intel-)Mac ladbar. Lösung: mit x86_64 neu bauen.",
+    },
+    "x86_64h": {
+        "title": "Only Haswell code (x86_64h)",
+        "what": "x86_64h code may use instructions only Haswell and newer CPUs have. macOS only loads it on those CPUs, so Macs with Ivy Bridge, Sandy Bridge, Nehalem or Penryn CPUs can't load the kext.",
+        "fix": "Rebuild with plain x86_64 (an extra x86_64h slice next to it is fine).",
+        "de": "Nur x86_64h-Code (Haswell+) - Macs mit älteren CPUs können die Kext nicht laden. Lösung: mit normalem x86_64 bauen.",
+    },
+    "no-libraries": {
+        "title": "Code without dependencies",
+        "what": "A kext with code has to say which kernel interfaces it links against (OSBundleLibraries). Without that list the kernel can't link it, so it never loads.",
+        "fix": "Add OSBundleLibraries with the com.apple.kpi.* (and other) bundles the kext uses.",
+        "de": "Kext mit Code, aber ohne OSBundleLibraries - kann nicht gelinkt werden. Lösung: OSBundleLibraries ergänzen.",
+    },
+    "dependency": {
+        "title": "Dependency not shipped at a compatible version",
+        "what": "The kext needs another kext (Lilu, IO80211FamilyLegacy, ...) at a certain version. The bundled copy is older than that, or declares it isn't compatible that far back (OSBundleCompatibleVersion), or isn't usable as a library at all. macOS then refuses to load the kext.",
+        "fix": "Ship a version of the dependency that satisfies the requirement, or use a build of this kext made against the bundled one.",
+        "de": "Benötigte Kext fehlt in kompatibler Version - macOS lädt die Kext nicht. Lösung: passende Version der Abhängigkeit mitliefern.",
+    },
+    "unresolved": {
+        "title": "Calls code the bundled dependency doesn't have",
+        "what": "The kext's code calls a function of a bundled dependency (for example a Lilu API) that the bundled version doesn't export - typically the kext was built against a newer version. When the kernel links it, it stops with \"symbol not found\" and the kext isn't loaded; injected by OpenCore this can also panic at boot.",
+        "fix": "Update the dependency to the version the kext was built for, or use a build of the kext made against the bundled version.",
+        "de": "Die Kext ruft Funktionen auf, die die mitgelieferte Abhängigkeit nicht hat - \"symbol not found\", Kext lädt nicht, ggf. Panic. Lösung: Abhängigkeit aktualisieren oder passenden Build verwenden.",
+    },
+    "undeclared": {
+        "title": "Uses another kext without declaring it",
+        "what": "The kext calls code that only another bundled kext provides but doesn't list it in OSBundleLibraries. The kernel then doesn't load that kext first, so linking fails (or depends on load order luck).",
+        "fix": "Add the other kext's bundle identifier and the required version to OSBundleLibraries.",
+        "de": "Nutzt Code einer anderen Kext, ohne sie als Abhängigkeit anzugeben - Linken scheitert je nach Ladereihenfolge. Lösung: in OSBundleLibraries eintragen.",
+    },
+    "kernel-version": {
+        "title": "Injected into macOS versions it can't load on",
+        "what": "The kext requires kernel interfaces (com.apple.kpi.*) of a certain Darwin version, but config.plist lets OpenCore inject it into older macOS versions too. There it fails to load; OpenCore logs an error and the feature it provides is missing.",
+        "fix": "Set MinKernel for this kext in payloads/Config/config.plist (or in the EFI builder) to the Darwin version it requires.",
+        "de": "Wird in ältere macOS-Versionen injiziert, als die Kext unterstützt - lädt dort nicht. Lösung: MinKernel in config.plist passend setzen.",
+    },
+    "ioclass": {
+        "title": "Driver class not in the kext",
+        "what": "A personality in Info.plist names a driver class (IOClass) the kext's code doesn't contain, so IOKit can't start the driver for its device.",
+        "fix": "Make IOClass match the class the kext defines (OSDefineMetaClassAndStructors), or remove the personality.",
+        "de": "Die in IOClass genannte Treiberklasse fehlt in der Kext - der Treiber startet nie. Lösung: IOClass korrigieren.",
+    },
+    "version": {
+        "title": "Unreadable version",
+        "what": "The kernel compares CFBundleVersion to resolve dependencies. A version it can't read can keep this kext, or kexts that depend on it, from loading.",
+        "fix": "Use a version like 1.2.3 (optionally with a d/a/b/fc stage such as 1.2.3b4).",
+        "de": "CFBundleVersion nicht lesbar - Abhängigkeiten können scheitern. Lösung: Version wie 1.2.3 verwenden.",
+    },
+    "pair": {
+        "title": "DEBUG and RELEASE builds differ",
+        "what": "The DEBUG zip should be the same kext as the RELEASE zip, just with logging. If they differ, switching to DEBUG kexts to investigate a problem loads different code than users run.",
+        "fix": "Take both zips from the same release.",
+        "de": "DEBUG- und RELEASE-Zip enthalten unterschiedliche Kexts/Versionen. Lösung: beide aus demselben Release nehmen.",
+    },
+    "user-load": {
+        "title": "Non-root users may load it (OSBundleAllowUserLoad)",
+        "what": "This key asks macOS to let users without admin rights load the kext. On macOS versions that honour it, any local user or malware running as that user can put this kernel code into memory on demand and then attack any bug in it - a way into the kernel without an admin password. Recent macOS versions require root for loading kexts anyway, so the risk is mainly on older ones.",
+        "fix": "Remove OSBundleAllowUserLoad from Info.plist. Kexts that OpenCore injects or that root patching installs never need it.",
+        "de": "Schwachstelle: Benutzer ohne Admin-Rechte dürfen die Kext laden (auf macOS-Versionen, die den Schlüssel beachten) und dann deren Fehler angreifen. Lösung: Schlüssel entfernen - von OpenCore injizierte Kexts brauchen ihn nie.",
+    },
+    "wx-memory": {
+        "title": "Writable and executable kernel memory",
+        "what": "A segment is mapped writable and executable at once, which breaks W^X. Normally an attacker who finds a memory-corruption bug in the kernel can only change data; with W+X memory they can write their own machine code there and run it with full kernel rights - bypassing SIP and every other protection on the Mac.",
+        "fix": "Rebuild without RWX segments: check the linker flags (-segprot, custom sections) and keep code read-only.",
+        "de": "Schwachstelle: Kernel-Speicher ist gleichzeitig beschreib- und ausführbar - jeder Speicherfehler wird zu eingeschleustem Code mit vollen Kernel-Rechten (SIP umgangen). Lösung: ohne RWX-Segmente neu bauen.",
+    },
+    "no-stack-protector": {
+        "title": "No stack protector",
+        "what": "The stack protector puts a random value (canary) between a function's local buffers and its return address and panics if it was overwritten. These kexts have no such check, so if any of their functions copies too much data - from a device, NVRAM, a boot-arg or a user-space request - into a local buffer, the return address is silently overwritten. Whoever controls that data can redirect the kernel to their own code: full control of the Mac, past SIP. It is a missing safety net, not proof of a bug - and clang only adds canaries to functions with local arrays, so a kext without any has nothing to protect.",
+        "fix": "Rebuild with -fstack-protector-strong (in Xcode under Other C Flags), or ask upstream for such a build. For closed-source kexts with no rebuild possible, keep their inputs minimal and note it.",
+        "de": "Schwachstelle: kein Stack-Schutz - ein zu langer Wert in einem lokalen Puffer überschreibt unbemerkt die Rücksprungadresse; wer die Daten kontrolliert, kann eigenen Code im Kernel ausführen. Lösung: mit -fstack-protector-strong neu bauen.",
+    },
+    "unsafe-string": {
+        "title": "Unbounded string copies (strcpy, strcat, sprintf)",
+        "what": "These functions copy until the end of the source string, however small the destination is. If the source can be longer than the buffer - a device name, an IOKit property set from user space, NVRAM, a file name - the copy overflows kernel memory: a panic at best, kernel code execution at worst, depending on who controls that string.",
+        "fix": "Replace them with strlcpy, strlcat and snprintf with the destination size (sizeof(buffer)) and handle truncation.",
+        "de": "Schwachstelle: Kopieren ohne Längengrenze - ein zu langer String (Gerätename, IOKit-Eigenschaft, NVRAM) überschreibt Kernel-Speicher: Panic oder Codeausführung. Lösung: strlcpy/strlcat/snprintf mit Puffergröße.",
+    },
+    "user-client": {
+        "title": "Kernel interface reachable from apps (IOUserClient)",
+        "what": "An IOUserClient lets processes open a connection to the driver and call its methods with their own numbers and buffers. Every method runs in the kernel, so one missing check - a method index not bounds-checked, an input size trusted, no check of who is calling - lets an ordinary app or malware get kernel rights (local privilege escalation). The finding means the interface exists and needs that review - it isn't a confirmed bug.",
+        "fix": "Review the user client: restrict who may open it (root or an entitlement in newUserClient/initWithTask), bounds-check the method selector against the dispatch table, check every input size. For closed-source kexts, check whether the feature is needed at all.",
+        "de": "Zu prüfen: Über einen IOUserClient können Apps Methoden im Kernel aufrufen - fehlt eine Prüfung (Index, Eingabegröße, Aufrufer), wird daraus Rechteausweitung. Kein bestätigter Fehler, sondern Prüfauftrag.",
+    },
+}
+
+
 # ----------------------------------------------------------------------------
 # Reading kexts
 # ----------------------------------------------------------------------------
@@ -681,24 +790,31 @@ def _code(value) -> str:
 
 
 def _table(findings: list) -> str:
-    rows = ["| | Kind | Kext | Archive | Finding |", "|---|---|---|---|---|"]
+    rows = ["| Kext | Archive | Finding |", "|---|---|---|"]
     for f in findings:
-        icon = "❌" if f["severity"] == "error" else "⚠️"
         archives = "<br>".join(_code(a) for a in f["archives"][:4]) + (f" +{len(f['archives']) - 4}" if len(f["archives"]) > 4 else "")
-        rows.append(f"| {icon} | {f['kind']}: {f['rule']} | {_code(f['bundle_id'] or f['kext'])} | {archives} | {_code(f['detail'])} |")
+        rows.append(f"| {_code(f['bundle_id'] or f['kext'])} | {archives} | {_code(f['detail'])} |")
     return "\n".join(rows) + "\n"
 
 
-def _explain(findings: list) -> str:
-    rules = sorted({f["rule"] for f in findings}, key=list(RULES).index)
-    if not rules:
-        return ""
-    lines = ["<details><summary>What these mean on a real Mac / Was das auf einem echten Mac bedeutet</summary>\n"]
-    for rule in rules:
-        severity, kind, en, de = RULES[rule]
-        lines.append(f"- **{rule}** ({kind}, {severity}): {en}  \n  _{de}_")
-    lines.append("\n</details>\n")
-    return "\n".join(lines) + "\n"
+def _grouped(findings: list) -> str:
+    """Findings grouped by rule, each group with what the problem is and how to fix it."""
+    out = []
+    order = list(RULES)
+    rules = sorted({(f["rule"], f["severity"]) for f in findings},
+                   key=lambda r: (r[1] != "error", RULES[r[0]][1] != "vulnerability", order.index(r[0])))
+    for rule, severity in rules:
+        group = [f for f in findings if f["rule"] == rule and f["severity"] == severity]
+        text = RULE_TEXT[rule]
+        kind = RULES[rule][1]
+        icon = "❌" if severity == "error" else "⚠️"
+        label = "Vulnerability" if kind == "vulnerability" else "Bug"
+        out.append(f"#### {icon} {label}: {text['title']} - {len(group)} kext(s)\n")
+        out.append(f"**{'What the vulnerability is' if kind == 'vulnerability' else 'What goes wrong'}:** {text['what']}\n")
+        out.append(f"**How to fix it:** {text['fix']}\n")
+        out.append(f"<details><summary>Deutsch</summary>\n\n{text['de']}\n</details>\n")
+        out.append(_table(group))
+    return "\n".join(out)
 
 
 def render(result: dict, mode: str) -> str:
@@ -712,28 +828,27 @@ def render(result: dict, mode: str) -> str:
         new = [f for f in findings if f.get("new")]
         new_errors = [f for f in new if f["severity"] == "error"]
         known = [f for f in findings if not f.get("new")]
+        known_errors = [f for f in known if f["severity"] == "error"]
         fixed = result.get("fixed", [])
         if not new and not result.get("fatal"):
             out.append("✅ This PR adds no kext bugs or vulnerabilities.\n\n"
                        "✅ Dieser PR fügt keine Kext-Fehler oder -Schwachstellen hinzu.\n")
         if new:
-            out.append(f"### {'❌' if new_errors else '⚠️'} Added by this PR ({len(new_errors)} error(s), {len(new) - len(new_errors)} warning(s))\n")
-            out.append(_table(new))
-            out.append(_explain(new))
+            out.append(f"### {'❌' if new_errors else '⚠️'} Added by this PR - {len(new_errors)} error(s), {len(new) - len(new_errors)} warning(s)\n")
+            out.append(_grouped(new))
         if fixed:
             out.append(f"### ✅ Fixed by this PR ({len(fixed)})\n")
             out.append(_table(fixed))
         if known:
-            out.append(f"<details><summary>Already on the base branch ({len(known)}) - not caused by this PR</summary>\n\n{_table(known)}\n</details>\n")
+            out.append(f"### {'❌' if known_errors else '⚠️'} Already on `main` - {len(known_errors)} error(s), {len(known) - len(known_errors)} warning(s)\n")
+            out.append("Not caused by this PR, but these problems are still in the kexts BridgePatcher ships with it. "
+                       "Fixing them here is welcome, not required.\n\n"
+                       "_Nicht durch diesen PR verursacht, aber weiterhin in den ausgelieferten Kexts._\n")
+            out.append(_grouped(known))
         return "\n".join(out)
-    out.append(f"Checked {result['kexts']} kexts in `{KEXTS_DIR}`: {len(errors)} error(s), {len(warnings)} warning(s).\n")
-    if errors:
-        out.append(f"### ❌ Errors - can stop a kext from loading on a real Mac, or open a security hole ({len(errors)})\n")
-        out.append(_table(errors))
-    if warnings:
-        out.append(f"### ⚠️ Warnings - likely bugs or risky code to review ({len(warnings)})\n")
-        out.append(_table(warnings))
-    out.append(_explain(findings))
+    out.append(f"Checked {result['kexts']} kexts in `{KEXTS_DIR}`: {len(errors)} error(s), {len(warnings)} warning(s). "
+               "❌ errors can stop a kext from loading on a real Mac or are a security hole; ⚠️ warnings are likely bugs or risky code.\n")
+    out.append(_grouped(findings))
     return "\n".join(out)
 
 
