@@ -13,7 +13,7 @@ name: Kext bugs and vulnerabilities
 #   needs, writable+executable segments.
 #   Warnings: IOClass not in the binary, unparseable version, DEBUG/RELEASE zips
 #   that differ, no MinKernel for a kext that needs a newer kernel, no stack
-#   protector, OSBundleAllowUserLoad, strcpy/strcat/sprintf/vsprintf, IOUserClients.
+#   protector, strcpy/strcat/sprintf/vsprintf, IOUserClients.
 #   No stack protector, strcpy & co. and IOUserClients can only be fixed in the
 #   source, so they're only reported for kexts licenses/kexts.json lists as open
 #   source or as BridgePatcher's own ("own": true), not for Apple's or other

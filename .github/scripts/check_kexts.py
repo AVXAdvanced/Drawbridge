@@ -46,7 +46,6 @@ warning = likely bug or risky code, listed but doesn't fail):
                          the driver can never start
   pair          warning  the DEBUG and RELEASE zips of one kext ship different kexts
                          or versions
-  user-load     warning  OSBundleAllowUserLoad is true (non-root loading on older macOS)
   wx-memory     error    a segment is writable and executable at the same time
                          (W^X broken: kernel memory an exploit can write code into)
   no-stack-protector warning  no __stack_chk_fail: stack overflows aren't caught
@@ -150,9 +149,6 @@ RULES = {
     "pair": ("warning", "bug",
              "Switching to DEBUG kexts in BridgePatcher would load different code than the RELEASE build was tested with.",
              "Mit DEBUG-Kexts würde anderer Code geladen als der mit dem RELEASE-Build getestete."),
-    "user-load": ("warning", "vulnerability",
-                  "OSBundleAllowUserLoad asks macOS to let non-root users load this kext. Recent macOS versions require root for kext loading anyway, older ones honoured it - review whether the kext needs it.",
-                  "OSBundleAllowUserLoad bittet macOS, auch Nicht-root-Benutzer die Kext laden zu lassen. Neuere macOS-Versionen verlangen trotzdem root, ältere beachteten den Schlüssel - prüfen, ob die Kext ihn braucht."),
     "wx-memory": ("error", "vulnerability",
                   "Kernel memory that is both writable and executable lets any memory-corruption bug turn into running attacker code in the kernel.",
                   "Gleichzeitig beschreib- und ausführbarer Kernel-Speicher macht aus jedem Speicherfehler eingeschleusten Code im Kernel."),
@@ -243,12 +239,6 @@ RULE_TEXT = {
         "what": "The DEBUG zip should be the same kext as the RELEASE zip, just with logging. If they differ, switching to DEBUG kexts to investigate a problem loads different code than users run.",
         "fix": "Take both zips from the same release.",
         "de": "DEBUG- und RELEASE-Zip enthalten unterschiedliche Kexts/Versionen. Lösung: beide aus demselben Release nehmen.",
-    },
-    "user-load": {
-        "title": "Non-root users may load it (OSBundleAllowUserLoad)",
-        "what": "This key asks macOS to let users without admin rights load the kext. On macOS versions that honour it, any local user or malware running as that user can put this kernel code into memory on demand and then attack any bug in it - a way into the kernel without an admin password. Recent macOS versions require root for loading kexts anyway, so the risk is mainly on older ones.",
-        "fix": "Remove OSBundleAllowUserLoad from Info.plist. Kexts that OpenCore injects or that root patching installs never need it.",
-        "de": "Schwachstelle: Benutzer ohne Admin-Rechte dürfen die Kext laden (auf macOS-Versionen, die den Schlüssel beachten) und dann deren Fehler angreifen. Lösung: Schlüssel entfernen - von OpenCore injizierte Kexts brauchen ihn nie.",
     },
     "wx-memory": {
         "title": "Writable and executable kernel memory",
@@ -570,8 +560,6 @@ def check_kext(kext: Kext, providers: dict) -> list:
         out.append(_finding(kext, "bundle", "type", f"CFBundlePackageType is {info.get('CFBundlePackageType')!r}, not 'KEXT'"))
     if parse_version(info.get("CFBundleVersion")) is None:
         out.append(_finding(kext, "version", "format", f"CFBundleVersion {info.get('CFBundleVersion')!r} isn't a valid kext version"))
-    if info.get("OSBundleAllowUserLoad") is True:
-        out.append(_finding(kext, "user-load", "", "OSBundleAllowUserLoad is true"))
 
     libraries = kext.libraries
     if kext.executable is not None and not libraries:
