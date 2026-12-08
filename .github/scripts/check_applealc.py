@@ -21,7 +21,8 @@ RELEASE and DEBUG:
                      has. A pin config sent to a node the codec doesn't have
                      is ignored and the pin keeps the firmware's config (e.g.
                      CS4206 layout 32 configures 0x19-0x1f instead of
-                     0x09-0x0f: no speaker on the iMac12,1)
+                     0x09-0x0f: no speaker on the iMac12,1). Covers the
+                     CS4206/CS4207 Macs so far (pins from hda-emu codec dumps)
 
 Part 2 - an EFI build for every model in model_array.SupportedSMBIOS, made from
 another Mac (as when building a USB installer), for a Monterey, Ventura, Sonoma,
@@ -123,13 +124,20 @@ KERNEL_RE = re.compile(r"^\d+(\.\d+){0,2}$")
 # macOS releases each EFI build is made for, and root patches are detected on
 HOSTS = ("monterey", "ventura", "sonoma", "sequoia", "tahoe")
 AUDIO_KEXTS = ("AppleHDA.kext", "IOAudioFamily.kext", "AppleHDAController.kext")
-# Codecs of supported Macs whose pin complexes are known from real hardware:
-# codec ID -> (name, pin node IDs, Macs, where the pins come from). Only add a codec
-# once its pins are confirmed (a verb dump from the Mac, or the codec's datasheet).
-MAC_CODECS = {
-    0x10134206: ("Cirrus Logic CS4206", range(0x09, 0x11), ("iMac12,1", "iMac12,2"),
-                 "pin configs read with alc-verb on an iMac12,1, bridgepatcher/BridgePatcher#539"),
-}
+# Codecs of Macs that get AppleALC, whose pin complexes are known from real hardware:
+# codec ID -> (name, pin node IDs, Macs with this codec, where that comes from). Only add a
+# codec once its pins are confirmed by a codec dump, and a Mac once a source shows it has
+# that codec. AppleALC's layouts carry no codec revision: don't add an ID that several
+# chips share unless all of them are confirmed (0x10ec0885 is the ALC889A at revisions
+# 0x100101/0x100103 and the ALC885 otherwise; only the ALC889A's pins are confirmed).
+_CS420X = ("Cirrus Logic CS4206/CS4207", (*range(0x09, 0x11), 0x12, 0x15),
+           ("iMac12,1", "iMac12,2", "MacBookAir3,1", "MacBookAir3,2", "MacBookAir4,1", "MacBookAir4,2",
+            "MacBookPro5,3", "MacBookPro5,5", "MacBookPro7,1", "MacBookPro8,1"),
+           ("pins: hda-emu codec dumps (git.kernel.org/pub/scm/linux/kernel/git/tiwai/hda-emu.git, codecs/"
+            "cs4206-*, cs4207-unknown) of a MacBookAir4,1, MacBookPro7,1, 8,1, 10,1, a mid-2009 MacBook Pro and "
+            "a CS4207; Macs: those dumps, the Apple quirks of Linux's CS420x driver (sound/hda/codecs/cirrus/"
+            "cs420x.c), and an iMac12,1 in bridgepatcher/BridgePatcher#539"))
+MAC_CODECS = {0x10134206: _CS420X, 0x10134207: _CS420X}
 PIN_CONFIG_VERBS = range(0x71C, 0x720)  # Set Configuration Default, bytes 0-3
 
 # Mach-O magic numbers
@@ -187,6 +195,17 @@ def _layouts(info: dict) -> dict:
     return out
 
 
+def _node_list(nodes) -> str:
+    """"0x09-0x10, 0x12, 0x15" for sorted node IDs."""
+    runs = []
+    for n in nodes:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ", ".join(f"0x{a:02x}" if a == b else f"0x{a:02x}-0x{b:02x}" for a, b in runs)
+
+
 def _pin_configs(data: bytes) -> dict:
     """{node: {byte index: value}} that AppleALC ConfigData sets with Set Configuration Default
     (32-bit big-endian HDA verbs: codec address 4 bits, node 8, verb 12, payload 8)."""
@@ -205,7 +224,7 @@ def check_layout_pins(info: dict, subject: str) -> list:
     configures only pins the codec has (setting only some of a pin's four config bytes is
     fine: the others keep the firmware's value). A pin config sent to a node the codec doesn't
     have is ignored, so the real pin keeps the firmware's config: AppleALC 1.9.7/1.9.8
-    layout 32 for the CS4206 configures 0x19-0x1f instead of 0x09-0x0f, which leaves the
+    layout 32 for the CS4206/CS4207 configures 0x19-0x1f instead of 0x09-0x0f, which leaves the
     iMac12,1's internal speaker (0x09) configured as S/PDIF out - no sound (#539).
     """
     problems = []
@@ -214,8 +233,7 @@ def check_layout_pins(info: dict, subject: str) -> list:
             if not isinstance(entry, dict) or entry.get("CodecID") not in MAC_CODECS:
                 continue
             name, valid, macs, _source = MAC_CODECS[entry["CodecID"]]
-            what = f"layout {entry.get('LayoutID')} for the {name} ({', '.join(macs)})"
-            valid_range = f"0x{valid.start:02x}-0x{valid.stop - 1:02x}"
+            what = f"layout {entry.get('LayoutID')} for the {name} (the codec of the {', '.join(macs)})"
             for key in ("ConfigData", "WakeConfigData"):
                 data = entry.get(key) or b""
                 if not isinstance(data, bytes):
@@ -227,10 +245,10 @@ def check_layout_pins(info: dict, subject: str) -> list:
                 wrong = sorted(n for n in pins if n not in valid)
                 if wrong:
                     meant = sorted({n - 0x10 for n in wrong if n - 0x10 in valid} - set(pins))
-                    hint = f"; 0x{meant[0]:02x}-0x{meant[-1]:02x} were probably meant" if meant else ""
+                    hint = f"; {_node_list(meant)} probably meant" if meant else ""
                     problems.append(_problem(BUNDLE_CASE, subject,
-                        f"{what}: {key} sets the pin config of node(s) {', '.join(f'0x{n:02x}' for n in wrong)}, "
-                        f"which the codec doesn't have (its pins are {valid_range}{hint}) - those pins keep the "
+                        f"{what}: {key} sets the pin config of node(s) {_node_list(wrong)}, "
+                        f"which the codec doesn't have (its pins are {_node_list(valid)}{hint}) - those pins keep the "
                         "firmware's config, so the speaker, jacks or mics on them may not work", rule="layout-pins"))
     return problems
 
