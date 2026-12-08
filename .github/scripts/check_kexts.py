@@ -46,7 +46,8 @@ warning = likely bug or risky code, listed but doesn't fail):
                          the driver can never start
   pair          warning  the DEBUG and RELEASE zips of one kext ship different kexts
                          or versions
-  user-load     warning  OSBundleAllowUserLoad is true (non-root loading on older macOS)
+  user-load     warning  OSBundleAllowUserLoad is true (non-root loading on older macOS),
+                         except for kexts in USER_LOAD_NEEDED that need it on purpose
   wx-memory     error    a segment is writable and executable at the same time
                          (W^X broken: kernel memory an exploit can write code into)
   no-stack-protector warning  no __stack_chk_fail: stack overflows aren't caught
@@ -102,6 +103,10 @@ UNSAFE_STRING = ("_strcpy", "_strcat", "_sprintf", "_vsprintf")
 STACK_CHK = "___stack_chk_fail"
 CONFIG_PLIST = "payloads/Config/config.plist"
 LICENSE_MANIFEST = "licenses/kexts.json"
+# Kexts that need OSBundleAllowUserLoad on purpose: not flagged by the user-load rule
+USER_LOAD_NEEDED = {
+    "com.apple.kec.slavcrypto",   # corecrypto_T1: non-root users have to be able to load it on older macOS
+}
 # Only fixable by changing the source and rebuilding the kext
 REBUILD_ONLY = {"no-stack-protector", "unsafe-string", "user-client"}
 OLDEST_64BIT_DARWIN = 11
@@ -570,7 +575,7 @@ def check_kext(kext: Kext, providers: dict) -> list:
         out.append(_finding(kext, "bundle", "type", f"CFBundlePackageType is {info.get('CFBundlePackageType')!r}, not 'KEXT'"))
     if parse_version(info.get("CFBundleVersion")) is None:
         out.append(_finding(kext, "version", "format", f"CFBundleVersion {info.get('CFBundleVersion')!r} isn't a valid kext version"))
-    if info.get("OSBundleAllowUserLoad") is True:
+    if info.get("OSBundleAllowUserLoad") is True and kext.bundle_id not in USER_LOAD_NEEDED:
         out.append(_finding(kext, "user-load", "", "OSBundleAllowUserLoad is true"))
 
     libraries = kext.libraries
