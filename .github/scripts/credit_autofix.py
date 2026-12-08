@@ -14,9 +14,11 @@ Whose work counts (merge commits don't; their parents do):
   - Co-authored-by trailers
   - pull requests a commit says it applied ("changes from PR #687", "PR #588 fixes"), when the
     pull request was opened by someone else: its author gets the credit for that commit
-Never credited: MAINTAINERS (their own project), the repository owner, bots and automation
-accounts, AI coding agents (they commit under their vendor's no-reply address), and anyone
-in .github/retired-credits.txt (removed on purpose).
+The project's owners and maintainers are credited like everyone else, under their entry.
+A renamed account counts under its current login: a users.noreply.github.com address that
+carries the account ID ("<id>+<old-login>@...") is resolved through GitHub like any other email.
+Never credited: bots and automation accounts, AI coding agents (they commit under their
+vendor's no-reply address), and anyone in .github/retired-credits.txt (removed on purpose).
 
 What gets written, one bullet per area of work ("work on root patching: fix ...; ..."):
   - someone with work on main and no entry: a new entry above the
@@ -39,8 +41,7 @@ way to say "credited enough, don't add this".
 
 Usage: credit_autofix.py [--write] [repo-root]
   without --write: prints what it would change (exit code 0 either way)
-Env: GH_TOKEN, GITHUB_REPOSITORY (owner/repo), MAINTAINERS (space-separated logins),
-     MIN_AREA_COMMITS (default 5), REF (default HEAD)
+Env: GH_TOKEN, GITHUB_REPOSITORY (owner/repo), MIN_AREA_COMMITS (default 5), REF (default HEAD)
 Writes a markdown summary to $GITHUB_STEP_SUMMARY and the commit message to
 $CREDIT_COMMIT_MSG (default credit-commit-msg.txt) when something changed.
 """
@@ -61,12 +62,10 @@ WRITE = "--write" in sys.argv
 ARGS = [a for a in sys.argv[1:] if a != "--write"]
 ROOT = ARGS[0] if ARGS else "."
 REPO = os.environ.get("GITHUB_REPOSITORY", "bridgepatcher/BridgePatcher")
-OWNER = REPO.split("/")[0].lower()
 TOKEN = os.environ.get("GH_TOKEN", "")
 REF = os.environ.get("REF", "HEAD")
 MIN_AREA = int(os.environ.get("MIN_AREA_COMMITS", "5"))
 MAX_BULLETS = 6  # per person and run
-MAINTAINERS = {m.lower().lstrip("@") for m in os.environ.get("MAINTAINERS", "").split()}
 README = "README.md"
 RETIRED = ".github/retired-credits.txt"
 COVERED_FILE = ".github/credit-areas.txt"
@@ -162,14 +161,16 @@ class People:
     def resolve(self, name, email, sha):
         email_l = (email or "").lower()
         m = NOREPLY.match(email or "")
-        if m:
+        # "<id>+<login>@users.noreply.github.com" keeps the login the account had when the commit
+        # was made; GitHub maps the ID to the account's current login (renamed accounts)
+        if m and not (TOKEN and "+" in email_l):
             login = m.group(1).lower()
             self.display.setdefault(login, m.group(1))
         elif email_l in self.by_email:
             login = self.by_email[email_l]
         else:
             data = api(f"/repos/{REPO}/commits/{sha}") if sha else None
-            raw = ((data or {}).get("author") or {}).get("login") or ""
+            raw = ((data or {}).get("author") or {}).get("login") or (m.group(1) if m else "")
             login = raw.lower()
             if raw:
                 self.display.setdefault(login, raw)
@@ -425,7 +426,7 @@ def main():
         if len(parts) >= 2:
             covered[" ".join(parts[:-1]).lower().lstrip("@")].add(parts[-1].lower())
 
-    skip = MAINTAINERS | {OWNER} | retired
+    skip = retired
 
     # Everyone's work, merged per Credits entry: one entry can stand for several identities
     # (two accounts, a name committing from an unlinked address), and must be judged on all
