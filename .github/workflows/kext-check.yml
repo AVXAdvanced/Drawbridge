@@ -14,6 +14,9 @@ name: Kext bugs and vulnerabilities
 #   Warnings: IOClass not in the binary, unparseable version, DEBUG/RELEASE zips
 #   that differ, no MinKernel for a kext that needs a newer kernel, no stack
 #   protector, OSBundleAllowUserLoad, strcpy/strcat/sprintf/vsprintf, IOUserClients.
+#   No stack protector, strcpy & co. and IOUserClients can only be fixed in the
+#   source, so they're only reported for kexts licenses/kexts.json lists as open
+#   source, not for Apple's or other closed-source kexts.
 # See the script for every rule and what it means on a Mac.
 #
 # Static check: GitHub's runners can't load kexts. Dependencies on Apple's own

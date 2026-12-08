@@ -55,6 +55,12 @@ warning = likely bug or risky code, listed but doesn't fail):
   user-client   warning  publishes an IOUserClient (IOUserClientClass): a kernel
                          interface any process can call - review its input checks
 
+no-stack-protector, unsafe-string and user-client can only be fixed by changing the
+source and rebuilding. They're only reported for kexts that licenses/kexts.json lists
+under open_source (licence and source URL known); for Apple's and other closed-source
+kexts nothing could be done about them, so they're left out of every report. If the
+manifest can't be read, they're reported for every kext.
+
 Pull requests: run on the PR's files with --baseline <base checkout>; only findings the
 PR adds fail it, ones already on the base branch are listed separately.
 
@@ -66,6 +72,7 @@ Usage:
 """
 
 import argparse
+import fnmatch
 import json
 import plistlib
 import re
@@ -93,6 +100,9 @@ CPU_SUBTYPE_MASK = 0x00FFFFFF
 UNSAFE_STRING = ("_strcpy", "_strcat", "_sprintf", "_vsprintf")
 STACK_CHK = "___stack_chk_fail"
 CONFIG_PLIST = "payloads/Config/config.plist"
+LICENSE_MANIFEST = "licenses/kexts.json"
+# Only fixable by changing the source and rebuilding the kext
+REBUILD_ONLY = {"no-stack-protector", "unsafe-string", "user-client"}
 OLDEST_64BIT_DARWIN = 11
 CXX_CLASS_RE = re.compile(r"^__ZN(?:K)?(\d+)")
 KERNEL_PROVIDED = re.compile(r"^com\.apple\.(kpi\.|kernel(\.|$))")
@@ -248,7 +258,7 @@ RULE_TEXT = {
     "no-stack-protector": {
         "title": "No stack protector",
         "what": "The stack protector puts a random value (canary) between a function's local buffers and its return address and panics if it was overwritten. These kexts have no such check, so if any of their functions copies too much data - from a device, NVRAM, a boot-arg or a user-space request - into a local buffer, the return address is silently overwritten. Whoever controls that data can redirect the kernel to their own code: full control of the Mac, past SIP. It is a missing safety net, not proof of a bug - and clang only adds canaries to functions with local arrays, so a kext without any has nothing to protect.",
-        "fix": "Rebuild with -fstack-protector-strong (in Xcode under Other C Flags), or ask upstream for such a build. For closed-source kexts with no rebuild possible, keep their inputs minimal and note it.",
+        "fix": "Rebuild with -fstack-protector-strong (in Xcode under Other C Flags), or ask upstream for such a build.",
         "de": "Schwachstelle: kein Stack-Schutz - ein zu langer Wert in einem lokalen Puffer überschreibt unbemerkt die Rücksprungadresse; wer die Daten kontrolliert, kann eigenen Code im Kernel ausführen. Lösung: mit -fstack-protector-strong neu bauen.",
     },
     "unsafe-string": {
@@ -260,7 +270,7 @@ RULE_TEXT = {
     "user-client": {
         "title": "Kernel interface reachable from apps (IOUserClient)",
         "what": "An IOUserClient lets processes open a connection to the driver and call its methods with their own numbers and buffers. Every method runs in the kernel, so one missing check - a method index not bounds-checked, an input size trusted, no check of who is calling - lets an ordinary app or malware get kernel rights (local privilege escalation). The finding means the interface exists and needs that review - it isn't a confirmed bug.",
-        "fix": "Review the user client: restrict who may open it (root or an entitlement in newUserClient/initWithTask), bounds-check the method selector against the dispatch table, check every input size. For closed-source kexts, check whether the feature is needed at all.",
+        "fix": "Review the user client: restrict who may open it (root or an entitlement in newUserClient/initWithTask), bounds-check the method selector against the dispatch table, check every input size.",
         "de": "Zu prüfen: Über einen IOUserClient können Apps Methoden im Kernel aufrufen - fehlt eine Prüfung (Index, Eingabegröße, Aufrufer), wird daraus Rechteausweitung. Kein bestätigter Fehler, sondern Prüfauftrag.",
     },
 }
@@ -754,6 +764,16 @@ def check_pairs(kexts: list) -> list:
     return out
 
 
+def open_source_archives(root: Path):
+    """Archive patterns of the kexts licenses/kexts.json lists as open source, or None if
+    the manifest can't be read (then nothing is left out)."""
+    try:
+        manifest = json.loads((root / LICENSE_MANIFEST).read_text(encoding="utf-8"))
+        return [pattern for item in manifest["open_source"] for pattern in item["archives"] if isinstance(pattern, str)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def run_tree(root: Path) -> dict:
     fatal = []
     kexts = read_kexts(root, fatal)
@@ -767,6 +787,10 @@ def run_tree(root: Path) -> dict:
     findings += check_pairs(kexts)
     findings += check_linking(kexts, providers)
     findings += check_kernel_range(root, kexts)
+    open_source = open_source_archives(root)
+    if open_source is not None:
+        findings = [f for f in findings if f["rule"] not in REBUILD_ONLY
+                    or any(fnmatch.fnmatchcase(f["archive"], pattern) for pattern in open_source)]
     # One finding per key (DEBUG and RELEASE zips often share it); keep every archive
     merged = {}
     for f in findings:
